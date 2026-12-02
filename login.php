@@ -48,8 +48,10 @@ $notices = takeFlashes();
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-    <meta name="theme-color" content="#0b6b23">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+    <meta name="color-scheme" content="light dark">
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f6f8">
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0e1319">
     <title>Log in - TRODDAC</title>
     <link rel="icon" type="image/png" href="logo/logo.png">
     <link rel="preload" href="assets/fonts/public-sans-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
@@ -66,11 +68,6 @@ $notices = takeFlashes();
             <h2>One portal for every tricycle ride in Dasmari&ntilde;as.</h2>
             <p>Tricycle Operators and Drivers Dasmari&ntilde;as Association: booking, live trips and fair route rotation in one place.</p>
         </div>
-        <ul class="aside-list">
-            <li>See the fare before you book</li>
-            <li>Drivers accept bookings live</li>
-            <li>Automatic, fair route rotation</li>
-        </ul>
     </aside>
 
     <main class="card">
@@ -83,8 +80,8 @@ $notices = takeFlashes();
         </div>
 
         <header class="auth-head">
-            <h1>Welcome back</h1>
-            <p class="sub">Sign in with your account to continue.</p>
+            <h1>Sign in to TRODDAC</h1>
+            <p class="sub">Enter your account details to continue</p>
         </header>
 
         <?php foreach ($notices as $n): ?>
@@ -120,10 +117,7 @@ $notices = takeFlashes();
                 <small class="field-error" id="passwordError"></small>
             </div>
 
-            <button type="submit" class="btn">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
-                Log in
-            </button>
+            <button type="submit" class="btn">Log in</button>
         </form>
 
         <p class="foot">New passenger? <a href="register.php">Create an account</a></p>

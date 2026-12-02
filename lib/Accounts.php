@@ -135,15 +135,17 @@ final class Accounts
                 . 'If you are a different person with the same name, add or change the middle initial.';
         }
         if ($role === 'driver') {
-            if ($row = $one('SELECT u.full_name FROM drivers d JOIN users u ON u.id = d.user_id WHERE d.license_number = ? LIMIT 1', [$v['license_number']])) {
+            if ($row = $one('SELECT u.full_name FROM drivers d JOIN users u ON u.id = d.user_id WHERE d.license_number = ? AND d.user_id <> ? LIMIT 1', [$v['license_number'], $exceptUserId])) {
                 $errors['license_number'] = 'That license number is already registered to ' . ($reveal ? $row['full_name'] : 'another driver') . '.';
             }
-            $unit = $one('SELECT id, status, body_number FROM tricycle_units WHERE body_number = ? OR plate_number = ? LIMIT 1', [$v['unit_no'], $v['unit_no']]);
-            if ($unit) {
-                if ($unit['status'] !== 'active') {
-                    $errors['unit_no'] = 'Unit ' . $unit['body_number'] . ' is not in service (' . $unit['status'] . ') and cannot be assigned.';
-                } elseif ($owner = $one('SELECT u.full_name FROM drivers d JOIN users u ON u.id = d.user_id WHERE d.default_unit_id = ? LIMIT 1', [$unit['id']])) {
-                    $errors['unit_no'] = 'Unit ' . $unit['body_number'] . ' is already assigned to ' . $owner['full_name'] . '. Enter a different unit number.';
+            if ($v['unit_no'] !== '') {
+                $unit = $one('SELECT id, status, body_number FROM tricycle_units WHERE body_number = ? OR plate_number = ? LIMIT 1', [$v['unit_no'], $v['unit_no']]);
+                if ($unit) {
+                    if ($unit['status'] !== 'active') {
+                        $errors['unit_no'] = 'Unit ' . $unit['body_number'] . ' is not in service (' . $unit['status'] . ') and cannot be assigned.';
+                    } elseif ($owner = $one('SELECT u.full_name FROM drivers d JOIN users u ON u.id = d.user_id WHERE d.default_unit_id = ? AND d.user_id <> ? LIMIT 1', [$unit['id'], $exceptUserId])) {
+                        $errors['unit_no'] = 'Unit ' . $unit['body_number'] . ' is already assigned to ' . $owner['full_name'] . '. Enter a different unit number.';
+                    }
                 }
             }
         }
@@ -229,6 +231,106 @@ final class Accounts
             return self::fromDatabaseError($e);
         }
         return ['ok' => true, 'errors' => [], 'message' => null];
+    }
+
+    /** Updates an existing account (name, email, phone, and for drivers: license, expiry, default unit) as Officer. */
+    public static function officerUpdate(PDO $pdo, int $userId, array $in): array
+    {
+        if (schemaMissing(self::NEEDS)) {
+            return ['ok' => false, 'errors' => [], 'message' => SCHEMA_HELP];
+        }
+        if ($userId <= 0) {
+            return ['ok' => false, 'errors' => [], 'message' => 'Account not found.'];
+        }
+        $st = $pdo->prepare(
+            'SELECT u.id, u.role, u.username,
+                    d.id AS driver_id, d.status AS driver_status, d.default_unit_id,
+                    COALESCE(tu.body_number, tu.plate_number) AS current_unit_no
+               FROM users u
+               LEFT JOIN drivers d ON d.user_id = u.id
+               LEFT JOIN tricycle_units tu ON tu.id = d.default_unit_id
+              WHERE u.id = ? LIMIT 1'
+        );
+        $st->execute([$userId]);
+        $target = $st->fetch();
+        if (!$target) {
+            return ['ok' => false, 'errors' => [], 'message' => 'Account not found.'];
+        }
+
+        $v = self::normalize($in);
+        $errors = self::validateName($v);
+        if (!filter_var($v['email'], FILTER_VALIDATE_EMAIL) || strlen($v['email']) > 100) {
+            $errors['email'] = 'Enter a valid email address, for example juan@example.com.';
+        }
+        if ($target['role'] === 'driver') {
+            if (!preg_match('/^[A-Z0-9\-]{5,30}$/', $v['license_number'])) {
+                $errors['license_number'] = 'Enter the license number (5-30 letters, numbers or dashes).';
+            }
+            if ($v['license_expiry'] !== '') {
+                $d = DateTime::createFromFormat('Y-m-d', $v['license_expiry']);
+                if (!$d || $d->format('Y-m-d') !== $v['license_expiry']) {
+                    $errors['license_expiry'] = 'Enter the expiry date as year-month-day.';
+                }
+            }
+            if ($v['unit_no'] !== '' && !preg_match('/^[A-Z0-9][A-Z0-9\-\/ ]{0,19}$/', $v['unit_no'])) {
+                $errors['unit_no'] = 'Enter a valid tricycle unit number (for example B-005).';
+            }
+            $curUnit = strtoupper((string)($target['current_unit_no'] ?? ''));
+            if (($target['driver_status'] ?? '') === 'on_trip' && $curUnit !== $v['unit_no']) {
+                $errors['unit_no'] = 'Cannot change tricycle unit while this driver is currently on a trip.';
+            }
+        }
+        if ($errors) {
+            return ['ok' => false, 'errors' => $errors, 'message' => null];
+        }
+
+        $locked = (int)$pdo->query("SELECT GET_LOCK('troddac_account_create', 5)")->fetchColumn() === 1;
+        if (!$locked) {
+            return ['ok' => false, 'errors' => [], 'message' => 'The system is busy updating another account. Please try again in a moment.'];
+        }
+        try {
+            $errors = self::duplicates($pdo, ['username' => ''] + $v, (string)$target['role'], true, $userId);
+            if ($errors) {
+                return ['ok' => false, 'errors' => $errors, 'message' => null];
+            }
+            $fullName = self::displayName($v['first_name'], $v['last_name'], $v['middle_initial']);
+
+            $pdo->beginTransaction();
+            $pdo->prepare('UPDATE users SET first_name = ?, last_name = ?, middle_initial = ?, full_name = ?, email = ?, phone = ? WHERE id = ?')
+                ->execute([$v['first_name'], $v['last_name'], $v['middle_initial'], $fullName, $v['email'], $v['phone'], $userId]);
+
+            if ($target['role'] === 'driver') {
+                $unitId = null;
+                if ($v['unit_no'] !== '') {
+                    $ust = $pdo->prepare('SELECT id FROM tricycle_units WHERE body_number = ? OR plate_number = ? LIMIT 1');
+                    $ust->execute([$v['unit_no'], $v['unit_no']]);
+                    $found = $ust->fetchColumn();
+                    if ($found === false) {
+                        $pdo->prepare('INSERT INTO tricycle_units (plate_number, body_number) VALUES (NULL, ?)')->execute([$v['unit_no']]);
+                        $unitId = (int)$pdo->lastInsertId();
+                    } else {
+                        $unitId = (int)$found;
+                    }
+                }
+                $expiry = $v['license_expiry'] !== '' ? $v['license_expiry'] : null;
+                if (!empty($target['driver_id'])) {
+                    $pdo->prepare('UPDATE drivers SET license_number = ?, license_expiry = ?, default_unit_id = ? WHERE user_id = ?')
+                        ->execute([$v['license_number'], $expiry, $unitId, $userId]);
+                } else {
+                    $pdo->prepare('INSERT INTO drivers (user_id, license_number, license_expiry, default_unit_id) VALUES (?,?,?,?)')
+                        ->execute([$userId, $v['license_number'], $expiry, $unitId]);
+                }
+            }
+            $pdo->commit();
+            return ['ok' => true, 'errors' => [], 'message' => null, 'full_name' => $fullName];
+        } catch (PDOException $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            return self::fromDatabaseError($e);
+        } finally {
+            $pdo->query("SELECT RELEASE_LOCK('troddac_account_create')")->fetchColumn();
+        }
     }
 
     private static function fromDatabaseError(PDOException $e): array

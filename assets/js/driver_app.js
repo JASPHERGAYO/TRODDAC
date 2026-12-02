@@ -49,6 +49,11 @@
     function renderAvailability() {
         const a = state.availability;
         $('avail-state').textContent = a === 'online' ? 'Online' : (a === 'on_trip' ? 'On trip' : 'Offline');
+        const card = $('avail-btn')?.closest('.switch-card');
+        if (card) {
+            card.classList.toggle('is-online', a === 'online');
+            card.classList.toggle('is-on-trip', a === 'on_trip');
+        }
         const btn = $('avail-btn');
         btn.textContent = a === 'offline' ? 'Go online' : 'Go offline';
         btn.className = 'btn ' + (a === 'offline' ? 'ok' : 'ghost');
@@ -147,24 +152,39 @@
     /* ---------- official routes (Module B) ---------- */
     function renderOfficial(list) {
         const when = (a) => a.start.slice(0, 10) + ' ' + a.start.slice(11, 16) + ' to ' + a.end.slice(11, 16);
+        const nav = (p) => 'https://www.google.com/maps/dir/?api=1&destination=' + p.lat + ',' + p.lng + '&travelmode=driving';
         $('official').innerHTML = list.length
-            ? list.map((a, i) => '<div class="item' + (i === 0 ? ' alert-new' : '') + '" style="' + (i === 0 ? '' : 'opacity:.85') + '">'
-                + '<div class="head"><b>' + esc(a.route.code + ' - ' + a.route.name) + '</b><span class="pill ' + (a.status === 'active' ? 'in_progress' : 'assigned') + '">' + (a.status === 'active' ? 'On route now' : 'Scheduled') + '</span></div>'
-                + '<div class="route"><b>Terminal:</b> ' + esc(a.origin.name) + ' &rarr; ' + esc(a.dest.name) + '</div>'
-                + '<div class="meta">' + esc(when(a)) + ' &middot; ' + a.route.distance_km.toFixed(1) + ' km' + (a.plate ? ' &middot; ' + esc(a.plate) : '') + '</div></div>').join('')
+            ? list.map((a, i) => {
+                const target = a.status === 'active' ? a.dest : a.origin;
+                const approach = a.approach_km !== null && a.approach_km !== undefined
+                    ? ' &middot; ' + Number(a.approach_km).toFixed(1) + ' km (~' + a.approach_min + ' min) to ' + esc(a.origin.name)
+                    : '';
+                return '<div class="item' + (i === 0 ? ' alert-new' : '') + '" style="' + (i === 0 ? '' : 'opacity:.85') + '">'
+                    + '<div class="head"><b>' + esc(a.route.code + ' - ' + a.route.name) + '</b><span class="pill ' + (a.status === 'active' ? 'in_progress' : 'assigned') + '">' + (a.status === 'active' ? 'On route now' : 'Scheduled') + '</span></div>'
+                    + '<div class="route"><b>Terminal:</b> ' + esc(a.origin.name) + ' &rarr; ' + esc(a.dest.name) + '</div>'
+                    + '<div class="meta">' + esc(when(a)) + ' &middot; ' + a.route.distance_km.toFixed(1) + ' km' + approach + (a.plate ? ' &middot; ' + esc(a.plate) : '') + '</div>'
+                    + '<div class="actions"><a class="small-btn ghost" target="_blank" rel="noopener" href="' + esc(nav(target)) + '">'
+                    + (a.status === 'active' ? 'Navigate to destination' : 'Navigate to terminal') + '</a></div></div>';
+            }).join('')
             : '<div class="empty">No official route assigned yet. Assignments are made automatically in rotation.</div>';
     }
 
     function renderOfficialMap(a) {
-        const key = a ? 'o' + a.id + ':' + a.status : '';
+        const posKey = state.lastPos ? state.lastPos[0].toFixed(4) + ',' + state.lastPos[1].toFixed(4) : '';
+        const key = a ? 'o' + a.id + ':' + a.status + ':' + posKey : '';
         if (key === layers.okey) return;
         layers.okey = key;
-        ['oOrigin', 'oDest', 'oRoute'].forEach((k) => { if (layers[k]) { map.removeLayer(layers[k]); layers[k] = null; } });
+        ['oOrigin', 'oDest', 'oRoute', 'oApproach'].forEach((k) => { if (layers[k]) { map.removeLayer(layers[k]); layers[k] = null; } });
         if (!a) return;
         layers.oOrigin = M.marker(map, 'pickup', 'T1', a.origin.lat, a.origin.lng, { interactive: false }).bindTooltip(esc(a.origin.name));
         layers.oDest = M.marker(map, 'dest', 'T2', a.dest.lat, a.dest.lng, { interactive: false }).bindTooltip(esc(a.dest.name));
         if (a.geometry.length > 1) layers.oRoute = L.polyline(a.geometry, { color: '#d97706', weight: 5, opacity: 0.85, dashArray: '10 8' }).addTo(map);
-        M.fit(map, (a.geometry.length > 1 ? a.geometry : [[a.origin.lat, a.origin.lng], [a.dest.lat, a.dest.lng]]), 16);
+        const pts = (a.geometry.length > 1 ? a.geometry.slice() : [[a.origin.lat, a.origin.lng], [a.dest.lat, a.dest.lng]]);
+        if (state.lastPos && a.status === 'scheduled') {
+            layers.oApproach = L.polyline([state.lastPos, [a.origin.lat, a.origin.lng]], { color: '#0b6b23', weight: 4, opacity: 0.85, dashArray: '6 8' }).addTo(map);
+            pts.push(state.lastPos);
+        }
+        M.fit(map, pts, 16);
     }
 
     /* ---------- available bookings (drivers accept them directly) ---------- */

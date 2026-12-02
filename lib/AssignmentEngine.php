@@ -129,13 +129,19 @@ final class AssignmentEngine
 
     private function fillSlots(DateTimeImmutable $now, ?int $onlyRouteId): void
     {
-        $sql = 'SELECT r.id, r.code,
+        $hasMode = function_exists('schemaHas') && schemaHas('rotation_settings', 'dispatch_mode');
+        $modeSql = $hasMode ? "COALESCE(s.dispatch_mode, 'fair_rotation')" : "'fair_rotation'";
+        $sql = "SELECT r.id, r.code,
+                       ot.name AS origin_name, ot.latitude AS origin_lat, ot.longitude AS origin_lng,
                        COALESCE(s.auto_assign_enabled, 1)            AS auto_on,
+                       $modeSql                                      AS dispatch_mode,
                        COALESCE(s.max_assignments_per_driver_day, 2) AS max_day,
                        COALESCE(s.min_rest_minutes, 30)              AS rest_min,
                        COALESCE(s.assignment_lead_minutes, 60)       AS lead_min
-                  FROM routes r LEFT JOIN rotation_settings s ON s.route_id = r.id
-                 WHERE r.is_active = 1' . ($onlyRouteId ? ' AND r.id = ?' : '') . ' ORDER BY r.id';
+                  FROM routes r
+                  JOIN terminals ot ON ot.id = r.origin_terminal_id
+                  LEFT JOIN rotation_settings s ON s.route_id = r.id
+                 WHERE r.is_active = 1" . ($onlyRouteId ? ' AND r.id = ?' : '') . ' ORDER BY r.id';
         $routeParams = $onlyRouteId ? [$onlyRouteId] : [];
 
         foreach ($this->rows($sql, $routeParams) as $route) {
@@ -171,9 +177,12 @@ final class AssignmentEngine
     {
         $routeId = (int)$route['id'];
         $slot    = $start->format('Y-m-d H:i:s');
+        $isSmart = ($route['dispatch_mode'] ?? 'fair_rotation') === 'smart_proximity';
 
         $queue = $this->rows('SELECT e.id AS elig_id, e.driver_id, e.queue_position, e.last_served_cycle,
-                                     d.status AS driver_status, d.is_active AS driver_active, d.default_unit_id, u.is_active AS user_active
+                                     d.status AS driver_status, d.is_active AS driver_active, d.default_unit_id,
+                                     d.last_latitude, d.last_longitude, d.last_seen_at,
+                                     u.is_active AS user_active
                                 FROM driver_route_eligibility e
                                 JOIN drivers d ON d.id = e.driver_id
                                 JOIN users u ON u.id = d.user_id
@@ -191,6 +200,13 @@ final class AssignmentEngine
         $waitingIds = array_column($waiting, 'driver_id');
         $already = array_values(array_filter($queue, static fn($q) => !in_array($q['driver_id'], $waitingIds, true)));
 
+        if ($isSmart) {
+            $todayCounts = $this->todayLoadMap($start->format('Y-m-d'));
+            $waiting     = $this->rankSmart($waiting, $route, $now, $todayCounts);
+            $already     = $this->rankSmart($already, $route, $now, $todayCounts);
+            $queue       = $this->rankSmart($queue, $route, $now, $todayCounts);
+        }
+
         // Drivers still waiting for their turn this cycle go first; if none of them can work, start the next cycle.
         $passes = $waiting ? [[$cycle, $waiting], [$cycle + 1, $already]] : [[$cycle + 1, $queue]];
 
@@ -205,8 +221,10 @@ final class AssignmentEngine
                 $reason = $this->tryAssign($cand, $route, $sch, $start, $end, $now, $useCycle);
                 if ($reason === null) {
                     $this->stats['assigned']++;
-                    $this->log('assigned', $routeId, $slot, (int)$cand['driver_id'],
-                               'Queue position ' . $cand['queue_position'] . ', cycle ' . $useCycle, $this->lastAssignmentId);
+                    $msg = $isSmart && !empty($cand['_smart_note'])
+                        ? $cand['_smart_note'] . ' · cycle ' . $useCycle . ', pos ' . $cand['queue_position']
+                        : 'Queue position ' . $cand['queue_position'] . ', cycle ' . $useCycle;
+                    $this->log('assigned', $routeId, $slot, (int)$cand['driver_id'], $msg, $this->lastAssignmentId);
                     return true;
                 }
                 $lastReason = $reason;
@@ -217,6 +235,88 @@ final class AssignmentEngine
         }
         $this->unfilled($routeId, $slot, 'No driver available (last reason: ' . $lastReason . ')');
         return false;
+    }
+
+    /** Counts today's active/scheduled/completed assignments per driver_id for workload balancing. */
+    private function todayLoadMap(string $ymd): array
+    {
+        $map = [];
+        foreach ($this->rows("SELECT driver_id, COUNT(*) AS c FROM route_assignments
+                               WHERE assignment_date = ? AND status IN ('scheduled','active','completed')
+                               GROUP BY driver_id", [$ymd]) as $r) {
+            $map[(int)$r['driver_id']] = (int)$r['c'];
+        }
+        return $map;
+    }
+
+    /** Ranks candidates inside a fairness pass by proximity to origin terminal + online freshness + daily load. */
+    private function rankSmart(array $list, array $route, DateTimeImmutable $now, array $todayCounts): array
+    {
+        foreach ($list as &$c) {
+            $score = $this->scoreCandidate($c, $route, $now, $todayCounts);
+            $c['_smart_score'] = $score;
+            $c['_smart_note']  = $this->describeSmart($c, $route, $todayCounts, $score);
+        }
+        unset($c);
+        if (count($list) <= 1) {
+            return $list;
+        }
+        usort($list, static function (array $a, array $b): int {
+            $cmp = ($b['_smart_score'] <=> $a['_smart_score']);
+            return $cmp !== 0 ? $cmp : ((int)$a['queue_position'] <=> (int)$b['queue_position']);
+        });
+        return $list;
+    }
+
+    private function scoreCandidate(array $c, array $route, DateTimeImmutable $now, array $todayCounts): float
+    {
+        $score = 0.0;
+        // 1. Proximity to origin terminal (up to +50 pts)
+        if ($c['last_latitude'] !== null && $c['last_longitude'] !== null && isset($route['origin_lat'], $route['origin_lng'])) {
+            $km = $this->distKm((float)$c['last_latitude'], (float)$c['last_longitude'], (float)$route['origin_lat'], (float)$route['origin_lng']);
+            $score += max(0.0, 50.0 - ($km * 10.0));
+        } else {
+            $score += 10.0;
+        }
+        // 2. Online readiness & GPS freshness (up to +25 pts)
+        if (($c['driver_status'] ?? '') === 'online') {
+            $score += 15.0;
+        }
+        if (!empty($c['last_seen_at'])) {
+            $ageMin = ($now->getTimestamp() - strtotime((string)$c['last_seen_at'])) / 60;
+            if ($ageMin <= 5) {
+                $score += 10.0;
+            } elseif ($ageMin <= 30) {
+                $score += 5.0;
+            }
+        }
+        // 3. Workload balance today (up to +20 pts)
+        $doneToday = $todayCounts[(int)$c['driver_id']] ?? 0;
+        $score += max(0.0, 20.0 - ($doneToday * 10.0));
+        return round($score, 1);
+    }
+
+    private function describeSmart(array $c, array $route, array $todayCounts, float $score): string
+    {
+        $parts = ['Smart pick (score ' . (int)round($score) . ')'];
+        if ($c['last_latitude'] !== null && $c['last_longitude'] !== null && isset($route['origin_lat'], $route['origin_lng'])) {
+            $km = $this->distKm((float)$c['last_latitude'], (float)$c['last_longitude'], (float)$route['origin_lat'], (float)$route['origin_lng']);
+            $parts[] = number_format($km, 1) . ' km from ' . ($route['origin_name'] ?? 'origin');
+        } else {
+            $parts[] = 'no GPS';
+        }
+        $parts[] = ($c['driver_status'] ?? 'offline');
+        $done = $todayCounts[(int)$c['driver_id']] ?? 0;
+        $parts[] = $done . ' route' . ($done === 1 ? '' : 's') . ' today';
+        return implode(', ', $parts);
+    }
+
+    private function distKm(float $lat1, float $lng1, float $lat2, float $lng2): float
+    {
+        $dLat = deg2rad($lat2 - $lat1);
+        $dLng = deg2rad($lng2 - $lng1);
+        $a = sin($dLat / 2) ** 2 + cos(deg2rad($lat1)) * cos(deg2rad($lat2)) * sin($dLng / 2) ** 2;
+        return 2 * 6371.0088 * asin(min(1.0, sqrt($a)));
     }
 
     /** Returns null on success, otherwise the reason this driver cannot take the slot. */

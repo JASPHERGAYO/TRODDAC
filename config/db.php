@@ -10,9 +10,12 @@ function appConfig(): array
         if (($override = getenv('TRODDAC_OSRM_BASE')) !== false && $override !== '') {
             $config['routing']['osrm_base'] = $override;
         }
+        date_default_timezone_set((string)($config['timezone'] ?? 'Asia/Manila'));
     }
     return $config;
 }
+
+appConfig();
 
 /** One shared PDO connection per request. */
 function db(): PDO
@@ -37,9 +40,14 @@ function db(): PDO
                 $c['pass'],
                 $options
             );
+            $dbTz = (string)(appConfig()['db_timezone'] ?? '+08:00');
+            if (preg_match('/^[+-]\d{2}:\d{2}$/', $dbTz)) {
+                $pdo->exec("SET time_zone = '{$dbTz}'");
+            }
         } catch (PDOException $e) {
+            error_log('TRODDAC db connection failed: ' . $e->getMessage());
             http_response_code(500);
-            exit('Database connection failed. Start MySQL in XAMPP, then run: php database\\migrate.php migrate');
+            exit('Database connection failed. Please try again in a moment.');
         }
     }
     return $pdo;

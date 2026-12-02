@@ -28,13 +28,17 @@ $confirmed = $isCli ? in_array('--yes', $argv ?? [], true) : (($_GET['confirm'] 
 
 function out(string $line): void { echo $line . PHP_EOL; }
 
-function connect(array $db, bool $withDatabase): PDO {
+function connect(array $db, bool $withDatabase, string $dbTimezone = '+08:00'): PDO {
     $dsn = "mysql:host={$db['host']};port={$db['port']};charset={$db['charset']}" . ($withDatabase ? ";dbname={$db['name']}" : '');
-    return new PDO($dsn, $db['user'], $db['pass'], [
+    $pdo = new PDO($dsn, $db['user'], $db['pass'], [
         PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
         PDO::ATTR_EMULATE_PREPARES   => false,
     ]);
+    if ($withDatabase && preg_match('/^[+-]\d{2}:\d{2}$/', $dbTimezone)) {
+        $pdo->exec("SET time_zone = '{$dbTimezone}'");
+    }
+    return $pdo;
 }
 
 /** Split an SQL script into statements, honouring `DELIMITER xx` lines (needed for triggers). */
@@ -84,10 +88,17 @@ function appliedVersions(PDO $pdo): array {
     return array_column($pdo->query('SELECT version FROM schema_migrations')->fetchAll(), 'version');
 }
 
-function runMigrations(array $db): void {
-    $root = connect($db, false);
-    $root->exec("CREATE DATABASE IF NOT EXISTS `{$db['name']}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
-    $pdo = connect($db, true);
+function runMigrations(array $db, string $dbTimezone = '+08:00'): void {
+    try {
+        $pdo = connect($db, true, $dbTimezone);
+    } catch (PDOException $e) {
+        if ((int)($e->errorInfo[1] ?? 0) !== 1049) {
+            throw $e;
+        }
+        $root = connect($db, false);
+        $root->exec("CREATE DATABASE IF NOT EXISTS `{$db['name']}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+        $pdo = connect($db, true, $dbTimezone);
+    }
     ensureTracking($pdo);
     $done = appliedVersions($pdo);
     $ran  = 0;
@@ -127,15 +138,17 @@ function runMigrations(array $db): void {
 }
 
 try {
-    $db = $config['db'];
+    $db         = $config['db'];
+    $dbTimezone = (string)($config['db_timezone'] ?? '+08:00');
+    date_default_timezone_set((string)($config['timezone'] ?? 'Asia/Manila'));
 
     switch ($action) {
         case 'migrate':
-            runMigrations($db);
+            runMigrations($db, $dbTimezone);
             break;
 
         case 'status':
-            $pdo = connect($db, true);
+            $pdo = connect($db, true, $dbTimezone);
             ensureTracking($pdo);
             $done = appliedVersions($pdo);
             foreach (migrationFiles() as $file) {
@@ -145,7 +158,7 @@ try {
 
         case 'seed':
             require __DIR__ . '/seed.php';
-            runSeed(connect($db, true));
+            runSeed(connect($db, true, $dbTimezone));
             break;
 
         case 'fresh':
@@ -156,9 +169,9 @@ try {
             }
             connect($db, false)->exec("DROP DATABASE IF EXISTS `{$db['name']}`");
             out('Dropped database ' . $db['name'] . '.');
-            runMigrations($db);
+            runMigrations($db, $dbTimezone);
             require __DIR__ . '/seed.php';
-            runSeed(connect($db, true));
+            runSeed(connect($db, true, $dbTimezone));
             break;
 
         default:

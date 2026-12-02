@@ -44,6 +44,17 @@ if (isPost()) {
                     $_SESSION['officer_form'] = ['old' => $_POST, 'errors' => $result['errors'], 'general' => (string)$result['message']];
                 }
             }
+        } elseif ($action === 'edit') {
+            $result = Accounts::officerUpdate($pdo, (int)($_POST['user_id'] ?? 0), $_POST);
+            if ($result['ok']) {
+                flash('success', 'Details for ' . $result['full_name'] . ' updated.');
+            } else {
+                $_SESSION['officer_edit_form'] = [
+                    'old'     => $_POST,
+                    'errors'  => $result['errors'],
+                    'general' => (string)$result['message'],
+                ];
+            }
         } elseif ($action === 'toggle') {
             $id = (int)($_POST['user_id'] ?? 0);
             if ($id === (int)$me['id']) {
@@ -89,8 +100,11 @@ if (isset(ROLE_LABEL[$role])) {
     $where[] = 'u.role = ?';
     $params[] = $role;
 }
-$st = $pdo->prepare('SELECT u.id, u.username, u.full_name, u.email, u.phone, u.role, u.is_active, u.last_login_at,
-                            d.license_number, COALESCE(tu.body_number, tu.plate_number) AS unit_no
+$picSelect = schemaHas('users', 'profile_picture') ? 'u.profile_picture' : 'NULL AS profile_picture';
+$st = $pdo->prepare('SELECT u.id, u.username, u.full_name, u.first_name, u.last_name, u.middle_initial,
+                            u.email, u.phone, u.role, u.is_active, u.last_login_at, ' . $picSelect . ',
+                            d.license_number, d.license_expiry, DATEDIFF(d.license_expiry, CURDATE()) AS license_days_left,
+                            COALESCE(tu.body_number, tu.plate_number) AS unit_no
                        FROM users u
                        LEFT JOIN drivers d ON d.user_id = u.id
                        LEFT JOIN tricycle_units tu ON tu.id = d.default_unit_id'
@@ -99,16 +113,22 @@ $st = $pdo->prepare('SELECT u.id, u.username, u.full_name, u.email, u.phone, u.r
 $st->execute($params);
 $users = $st->fetchAll();
 
-$form   = $_SESSION['officer_form'] ?? null;  unset($_SESSION['officer_form']);
-$secret = $_SESSION['secret'] ?? null;        unset($_SESSION['secret']);
+$form   = $_SESSION['officer_form'] ?? null;      unset($_SESSION['officer_form']);
+$secret = $_SESSION['secret'] ?? null;            unset($_SESSION['secret']);
+$editForm = $_SESSION['officer_edit_form'] ?? null; unset($_SESSION['officer_edit_form']);
 $old    = $form['old'] ?? [];
 $errors = $form['errors'] ?? [];
 $val    = static fn(string $k, string $default = '') => e((string)($old[$k] ?? $default));
 $err    = static fn(string $k) => isset($errors[$k]) ? '<small class="field-error" role="alert">' . e($errors[$k]) . '</small>' : '';
 
+$eOld    = $editForm['old'] ?? [];
+$eErrors = $editForm['errors'] ?? [];
+$eVal    = static fn(string $k, string $default = '') => e((string)($eOld[$k] ?? $default));
+$eErr    = static fn(string $k) => isset($eErrors[$k]) ? '<small class="field-error" role="alert">' . e($eErrors[$k]) . '</small>' : '';
+
 dashHeader('Users', 'officer_users.php');
 ?>
-        <div class="greet"><h2>Users and roles</h2><p>Add drivers, operators and officers, disable access, or reset a password.</p></div>
+        <div class="greet"><h2>Users and roles</h2><p>Add drivers, operators, and officers, edit account details, or manage access</p></div>
 
         <div class="panel glass">
             <form method="get" action="officer_users.php" class="filter-bar">
@@ -123,10 +143,27 @@ dashHeader('Users', 'officer_users.php');
         </div>
 
         <div class="user-grid">
-            <?php foreach ($users as $u): $active = (int)$u['is_active'] === 1; ?>
+            <?php foreach ($users as $u):
+                $active = (int)$u['is_active'] === 1;
+                $editPayload = [
+                    'id'             => (int)$u['id'],
+                    'username'       => (string)$u['username'],
+                    'role'           => (string)$u['role'],
+                    'role_label'     => (string)(ROLE_LABEL[$u['role']] ?? $u['role']),
+                    'first_name'     => (string)($u['first_name'] ?? ''),
+                    'middle_initial' => (string)($u['middle_initial'] ?? ''),
+                    'last_name'      => (string)($u['last_name'] ?? ''),
+                    'email'          => (string)$u['email'],
+                    'phone'          => (string)($u['phone'] ?? ''),
+                    'license_number' => (string)($u['license_number'] ?? ''),
+                    'license_expiry' => (string)($u['license_expiry'] ?? ''),
+                    'unit_no'        => (string)($u['unit_no'] ?? ''),
+                ];
+                $daysLeft = $u['license_days_left'] !== null ? (int)$u['license_days_left'] : null;
+            ?>
                 <article class="item user-card">
                     <div class="user-head">
-                        <div class="avatar sm"><?= e(strtoupper(firstChar($u['full_name']))) ?></div>
+                        <?= userAvatarHtml($u, 'sm', (int)$u['id'] === (int)$me['id']) ?>
                         <div class="who"><b><?= e($u['full_name']) ?></b><span class="muted">@<?= e($u['username']) ?></span></div>
                         <span class="pill <?= e($u['role']) ?>"><?= e(ROLE_LABEL[$u['role']]) ?></span>
                     </div>
@@ -134,11 +171,27 @@ dashHeader('Users', 'officer_users.php');
                         <dt>Email</dt><dd><?= e($u['email']) ?></dd>
                         <?php if ($u['phone']): ?><dt>Phone</dt><dd><?= e($u['phone']) ?></dd><?php endif; ?>
                         <?php if ($u['license_number']): ?><dt>License</dt><dd class="mono"><?= e($u['license_number']) ?></dd><?php endif; ?>
-                        <?php if ($u['unit_no']): ?><dt>Unit no.</dt><dd class="mono"><?= e($u['unit_no']) ?></dd><?php endif; ?>
+                        <?php if ($u['role'] === 'driver' && !empty($u['license_expiry'])): ?>
+                            <dt>License expiry</dt>
+                            <dd class="dd-flex">
+                                <span class="mono"><?= e($u['license_expiry']) ?></span>
+                                <?php if ($daysLeft !== null && $daysLeft < 0): ?>
+                                    <span class="pill expired-badge">Expired</span>
+                                <?php elseif ($daysLeft !== null && $daysLeft <= 30): ?>
+                                    <span class="pill pending">Expiring in <?= $daysLeft ?>d</span>
+                                <?php endif; ?>
+                            </dd>
+                        <?php endif; ?>
+                        <?php if ($u['unit_no']): ?>
+                            <dt>Unit no.</dt><dd class="mono"><?= e($u['unit_no']) ?></dd>
+                        <?php elseif ($u['role'] === 'driver'): ?>
+                            <dt>Unit no.</dt><dd><span class="pill pending">Unassigned</span></dd>
+                        <?php endif; ?>
                         <dt>Last login</dt><dd><?= e($u['last_login_at'] ?? 'Never') ?></dd>
                         <dt>Status</dt><dd><span class="pill <?= $active ? e($u['role']) : 'off' ?>"><?= $active ? 'Active' : 'Disabled' ?></span></dd>
                     </dl>
                     <div class="actions">
+                        <button type="button" class="small-btn ghost" data-user-edit="<?= e((string)json_encode($editPayload, JSON_UNESCAPED_UNICODE)) ?>">Edit</button>
                         <button type="button" class="small-btn ghost" data-confirm data-action="reset" data-user="<?= (int)$u['id'] ?>"
                                 data-title="Reset password?" data-text="A new temporary password will be generated for <?= e($u['full_name']) ?>. Their old password stops working." data-ok="Reset password">Reset password</button>
                         <?php if ((int)$u['id'] !== (int)$me['id']): ?>
@@ -238,4 +291,73 @@ dashHeader('Users', 'officer_users.php');
                 </div>
             </div>
         </dialog>
+
+        <!-- Edit account & driver details -->
+        <?php $eRole = (string)($eOld['edit_role'] ?? 'driver'); ?>
+        <div id="m-edit-user" class="avatar-modal" role="dialog" aria-modal="true" aria-labelledby="m-edit-title"<?= $editForm ? '' : ' hidden' ?>>
+            <div class="avatar-modal-card wide">
+                <div class="modal-head">
+                    <h3 id="m-edit-title">Edit account</h3>
+                    <button type="button" class="x" data-edit-close aria-label="Close">&times;</button>
+                </div>
+                <form method="post" action="officer_users.php" novalidate>
+                    <?= csrfField() ?>
+                    <input type="hidden" name="action" value="edit">
+                    <input type="hidden" name="user_id" id="e_user_id" value="<?= $eVal('user_id') ?>">
+                    <input type="hidden" name="edit_role" id="e_role" value="<?= e($eRole) ?>">
+                    <input type="hidden" name="edit_username" id="e_username_hidden" value="<?= $eVal('edit_username') ?>">
+
+                    <div class="edit-user-meta">
+                        <span class="mono" id="e_who"><?= !empty($eOld['edit_username']) ? '@' . e((string)$eOld['edit_username']) : '' ?></span>
+                        <span class="pill <?= e($eRole) ?>" id="e_role_pill"><?= e(ROLE_LABEL[$eRole] ?? $eRole) ?></span>
+                    </div>
+                    <?php if (!empty($editForm['general'])): ?><div class="alert" role="alert"><?= e($editForm['general']) ?></div><?php endif; ?>
+
+                    <div class="name-row">
+                        <div class="grow">
+                            <label for="e_first">First name</label>
+                            <input type="text" id="e_first" name="first_name" value="<?= $eVal('first_name') ?>" placeholder="e.g. Juan" maxlength="50" autocomplete="off" required>
+                            <?= $eErr('first_name') ?>
+                        </div>
+                        <div class="mi">
+                            <label for="e_mi">M.I.</label>
+                            <input type="text" id="e_mi" name="middle_initial" value="<?= $eVal('middle_initial') ?>" placeholder="e.g. D" maxlength="2" autocomplete="off">
+                            <?= $eErr('middle_initial') ?>
+                        </div>
+                    </div>
+
+                    <label for="e_last">Last name</label>
+                    <input type="text" id="e_last" name="last_name" value="<?= $eVal('last_name') ?>" placeholder="e.g. Dela Cruz" maxlength="50" autocomplete="off" required>
+                    <?= $eErr('last_name') ?>
+
+                    <label for="e_email">Email</label>
+                    <input type="email" id="e_email" name="email" value="<?= $eVal('email') ?>" placeholder="e.g. juan@example.com" autocomplete="off" required>
+                    <?= $eErr('email') ?>
+
+                    <label for="e_phone">Mobile number (optional)</label>
+                    <input type="tel" id="e_phone" name="phone" value="<?= $eVal('phone') ?>" placeholder="e.g. 0917 123 4567" autocomplete="off">
+                    <?= $eErr('phone') ?>
+
+                    <div id="editDriverFields"<?= $eRole === 'driver' ? '' : ' hidden' ?>>
+                        <label for="e_license">Driver's license no.</label>
+                        <input type="text" id="e_license" name="license_number" value="<?= $eVal('license_number') ?>" placeholder="e.g. N01-23-456789" maxlength="30" autocomplete="off">
+                        <?= $eErr('license_number') ?>
+
+                        <label for="e_expiry">License expiry date (optional)</label>
+                        <input type="date" id="e_expiry" name="license_expiry" value="<?= $eVal('license_expiry') ?>">
+                        <?= $eErr('license_expiry') ?>
+
+                        <label for="e_unit">Tricycle unit no. (optional)</label>
+                        <input type="text" id="e_unit" name="unit_no" value="<?= $eVal('unit_no') ?>" placeholder="e.g. B-005" maxlength="20" autocomplete="off">
+                        <?= $eErr('unit_no') ?>
+                        <p class="hint">Leave blank to unassign the tricycle unit. New unit numbers are added automatically.</p>
+                    </div>
+
+                    <div class="avatar-modal-actions" style="margin-top:16px">
+                        <button type="button" class="btn ghost" data-edit-close>Cancel</button>
+                        <button type="submit" class="btn">Save changes</button>
+                    </div>
+                </form>
+            </div>
+        </div>
 <?php dashFooter(['modals.js', 'officer_users.js']);

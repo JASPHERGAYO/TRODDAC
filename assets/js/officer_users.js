@@ -40,4 +40,70 @@
             }
         });
     }
+
+    // Edit user & driver details sheet (div[role="dialog"] keeps <dialog> count exact).
+    const editModal = $('m-edit-user');
+    const editDriverFields = $('editDriverFields');
+    const editLicense = $('e_license');
+
+    function syncEditDriverFields(isDriver) {
+        if (editDriverFields) editDriverFields.hidden = !isDriver;
+        if (editLicense) editLicense.required = isDriver;
+    }
+
+    function closeEditModal() {
+        if (!editModal) return;
+        editModal.hidden = true;
+        const avatarModal = $('avatar-modal');
+        if (!document.querySelector('dialog[open]') && (!avatarModal || avatarModal.hidden)) {
+            document.body.classList.remove('modal-open');
+        }
+    }
+
+    if (editModal) {
+        if (!editModal.hidden) {
+            document.body.classList.add('modal-open');
+            syncEditDriverFields($('e_role')?.value === 'driver');
+        }
+
+        document.addEventListener('click', (e) => {
+            const editBtn = e.target.closest('[data-user-edit]');
+            if (editBtn) {
+                let u = {};
+                try { u = JSON.parse(editBtn.dataset.userEdit || '{}'); } catch (err) { return; }
+                $('e_user_id').value = u.id || '';
+                $('e_role').value = u.role || '';
+                $('e_username_hidden').value = u.username || '';
+                $('e_who').textContent = '@' + (u.username || '');
+                const pill = $('e_role_pill');
+                if (pill) {
+                    pill.className = 'pill ' + (u.role || 'passenger');
+                    pill.textContent = u.role_label || u.role || '';
+                }
+                $('e_first').value = u.first_name || '';
+                $('e_mi').value = u.middle_initial || '';
+                $('e_last').value = u.last_name || '';
+                $('e_email').value = u.email || '';
+                $('e_phone').value = u.phone || '';
+                if (editLicense) editLicense.value = u.license_number || '';
+                if ($('e_expiry')) $('e_expiry').value = u.license_expiry || '';
+                if ($('e_unit')) $('e_unit').value = u.unit_no || '';
+
+                editModal.querySelectorAll('.field-error, .alert').forEach((el) => el.remove());
+                editModal.querySelectorAll('[aria-invalid]').forEach((el) => el.removeAttribute('aria-invalid'));
+                syncEditDriverFields(u.role === 'driver');
+                editModal.hidden = false;
+                document.body.classList.add('modal-open');
+                $('e_first')?.focus();
+                return;
+            }
+            if (e.target.closest('[data-edit-close]') || e.target === editModal) {
+                closeEditModal();
+            }
+        });
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && !editModal.hidden) closeEditModal();
+        });
+    }
 })();

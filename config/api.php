@@ -238,6 +238,61 @@ function driverBlock(array $b): ?array
     ];
 }
 
+/**
+ * Road route across 2+ ordered [[lat, lng], ...] points (origin -> optional waypoints -> destination).
+ * Uses OSRM; falls back to segment haversine x road factor when offline.
+ */
+function fetchMultiPointRoute(array $points): array
+{
+    if (count($points) < 2) {
+        return ['source' => 'estimate', 'distance_km' => 0.0, 'duration_min' => 1, 'geometry' => $points];
+    }
+    $cfg    = appConfig()['routing'];
+    $coords = [];
+    foreach ($points as $p) {
+        $coords[] = sprintf('%.6f,%.6f', (float)$p[1], (float)$p[0]);
+    }
+    $url  = rtrim($cfg['osrm_base'], '/') . '/route/v1/driving/' . implode(';', $coords) . '?overview=full&geometries=geojson&steps=false';
+    $json = httpGetJson($url, (int)$cfg['timeout_seconds']);
+
+    if ($json !== null && ($json['code'] ?? '') === 'Ok' && !empty($json['routes'][0]['distance'])) {
+        $route = $json['routes'][0];
+        $line  = [];
+        foreach (($route['geometry']['coordinates'] ?? []) as $c) {
+            if (is_array($c) && count($c) >= 2) {
+                $line[] = [round((float)$c[1], 6), round((float)$c[0], 6)];
+            }
+        }
+        if (count($line) >= 2) {
+            $km       = max(0.1, round($route['distance'] / 1000, 2));
+            $osrmMin  = max(1, (int)ceil(($route['duration'] ?? 0) / 60));
+            $trikeMin = max(1, (int)ceil($km / max(1, (float)$cfg['avg_speed_kmh']) * 60));
+            return [
+                'source'       => 'road',
+                'distance_km'  => $km,
+                'duration_min' => max($osrmMin, $trikeMin),
+                'geometry'     => simplifyLine($line),
+            ];
+        }
+    }
+
+    $totalKm = 0.0;
+    $geo     = [];
+    for ($i = 0; $i < count($points); $i++) {
+        $geo[] = [round((float)$points[$i][0], 6), round((float)$points[$i][1], 6)];
+        if ($i > 0) {
+            $totalKm += haversineKm((float)$points[$i - 1][0], (float)$points[$i - 1][1], (float)$points[$i][0], (float)$points[$i][1]);
+        }
+    }
+    $km = max(0.1, round($totalKm * (float)$cfg['fallback_road_factor'], 2));
+    return [
+        'source'       => 'estimate',
+        'distance_km'  => $km,
+        'duration_min' => max(1, (int)ceil($km / max(1, (float)$cfg['avg_speed_kmh']) * 60)),
+        'geometry'     => $geo,
+    ];
+}
+
 /** A route's drawn path: the stored one, or a road route between its terminals (cached once found). */
 function routePath(array $route): array
 {
@@ -245,19 +300,36 @@ function routePath(array $route): array
     if (is_array($stored) && count($stored) >= 2) {
         return $stored;
     }
-    $found = fetchRoute((float)$route['o_lat'], (float)$route['o_lng'], (float)$route['d_lat'], (float)$route['d_lng']);
-    if ($found['source'] === 'road') {
+    $pts = [[(float)$route['o_lat'], (float)$route['o_lng']]];
+    $wps = json_decode((string)($route['waypoints_json'] ?? ''), true);
+    if (is_array($wps)) {
+        foreach ($wps as $w) {
+            if (is_array($w) && count($w) >= 2 && is_numeric($w[0]) && is_numeric($w[1])) {
+                $pts[] = [(float)$w[0], (float)$w[1]];
+            }
+        }
+    }
+    $pts[] = [(float)$route['d_lat'], (float)$route['d_lng']];
+    $found = fetchMultiPointRoute($pts);
+    if ($found['source'] === 'road' && !empty($route['route_id'])) {
         db()->prepare('UPDATE routes SET path_json = ? WHERE id = ?')->execute([json_encode($found['geometry']), $route['route_id']]);
     }
     return $found['geometry'];
 }
 
-/** Official route assignments of a driver (current and upcoming) with terminals and the route line. */
+/** Official route assignments of a driver (current and upcoming) with terminals, route line, and approach distance. */
 function driverOfficialRoutes(int $driverId, int $limit = 5): array
 {
     $maxRows = max(1, min(50, $limit));
+    $wpCol   = schemaHas('routes', 'waypoints_json') ? 'r.waypoints_json,' : 'NULL AS waypoints_json,';
+    $dPosSt  = db()->prepare('SELECT last_latitude, last_longitude FROM drivers WHERE id = ?');
+    $dPosSt->execute([$driverId]);
+    $dPos    = $dPosSt->fetch() ?: ['last_latitude' => null, 'last_longitude' => null];
+    $avgKmh  = max(1.0, (float)(appConfig()['routing']['avg_speed_kmh'] ?? 20));
+    $roadFac = (float)(appConfig()['routing']['fallback_road_factor'] ?? 1.3);
+
     $st = db()->prepare("SELECT ra.id, ra.status, ra.start_datetime, ra.end_datetime, ra.rotation_cycle, ra.queue_position,
-                                r.id AS route_id, r.code, r.name, r.distance_km, r.path_json,
+                                r.id AS route_id, r.code, r.name, r.distance_km, r.path_json, $wpCol
                                 ot.name AS o_name, ot.latitude AS o_lat, ot.longitude AS o_lng,
                                 dt.name AS d_name, dt.latitude AS d_lat, dt.longitude AS d_lng,
                                 COALESCE(tu.plate_number, tu.body_number) AS plate_number
@@ -271,17 +343,25 @@ function driverOfficialRoutes(int $driverId, int $limit = 5): array
     $st->execute([$driverId, $maxRows]);
     $out = [];
     foreach ($st->fetchAll() as $i => $a) {
+        $approachKm  = null;
+        $approachMin = null;
+        if ($dPos['last_latitude'] !== null && $dPos['last_longitude'] !== null) {
+            $approachKm  = round(haversineKm((float)$dPos['last_latitude'], (float)$dPos['last_longitude'], (float)$a['o_lat'], (float)$a['o_lng']) * $roadFac, 2);
+            $approachMin = max(1, (int)ceil(($approachKm / $avgKmh) * 60));
+        }
         $out[] = [
-            'id'       => (int)$a['id'],
-            'status'   => $a['status'],
-            'start'    => $a['start_datetime'],
-            'end'      => $a['end_datetime'],
-            'plate'    => $a['plate_number'],
-            'route'    => ['code' => $a['code'], 'name' => $a['name'], 'distance_km' => (float)$a['distance_km']],
-            'origin'   => ['name' => $a['o_name'], 'lat' => (float)$a['o_lat'], 'lng' => (float)$a['o_lng']],
-            'terminal' => ['name' => $a['o_name']],
-            'dest'     => ['name' => $a['d_name'], 'lat' => (float)$a['d_lat'], 'lng' => (float)$a['d_lng']],
-            'geometry' => $i === 0 ? routePath($a) : [],     // only the first one needs the line drawn
+            'id'           => (int)$a['id'],
+            'status'       => $a['status'],
+            'start'        => $a['start_datetime'],
+            'end'          => $a['end_datetime'],
+            'plate'        => $a['plate_number'],
+            'approach_km'  => $approachKm,
+            'approach_min' => $approachMin,
+            'route'        => ['code' => $a['code'], 'name' => $a['name'], 'distance_km' => (float)$a['distance_km']],
+            'origin'       => ['name' => $a['o_name'], 'lat' => (float)$a['o_lat'], 'lng' => (float)$a['o_lng']],
+            'terminal'     => ['name' => $a['o_name']],
+            'dest'         => ['name' => $a['d_name'], 'lat' => (float)$a['d_lat'], 'lng' => (float)$a['d_lng']],
+            'geometry'     => $i === 0 ? routePath($a) : [],     // only the first one needs the line drawn
         ];
     }
     return $out;

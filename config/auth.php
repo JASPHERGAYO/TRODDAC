@@ -80,15 +80,27 @@ function roleHome(string $role): string
 
 /* ------------------------------------------------------------------ session */
 
+function isHttps(): bool
+{
+    return (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+        || strtolower((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';
+}
+
 function startSecureSession(): void
 {
     if (session_status() === PHP_SESSION_ACTIVE) {
         return;
     }
+    $https = isHttps();
     if (!headers_sent()) {
         header('X-Content-Type-Options: nosniff');
         header('X-Frame-Options: SAMEORIGIN');
         header('Referrer-Policy: strict-origin-when-cross-origin');
+        header('Permissions-Policy: geolocation=(self), camera=(), microphone=(), payment=(), usb=()');
+        header("Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.tile.openstreetmap.org https://tile.openstreetmap.org; font-src 'self'; connect-src 'self' https://nominatim.openstreetmap.org; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'");
+        if ($https) {
+            header('Strict-Transport-Security: max-age=31536000; includeSubDomains');
+        }
     }
     session_name('TRODDAC_SESSION');
     ini_set('session.use_strict_mode', '1');
@@ -96,7 +108,7 @@ function startSecureSession(): void
     session_set_cookie_params([
         'lifetime' => 0,
         'path'     => '/',
-        'secure'   => !empty($_SERVER['HTTPS']),
+        'secure'   => $https,
         'httponly' => true,
         'samesite' => 'Lax',
     ]);
@@ -209,6 +221,59 @@ function userAvatarUrl(?array $user): ?string
     return is_file($full) ? $rel : null;
 }
 
+function sendNoCacheHeaders(): void
+{
+    if (!headers_sent()) {
+        header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+        header('Pragma: no-cache');
+    }
+}
+
+/** Strips null bytes and ASCII control characters from form input (preserving newlines when multiline). */
+function cleanText(mixed $value, bool $multiline = false): string
+{
+    $pattern = $multiline ? '/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/u' : '/[\x00-\x1F\x7F]/u';
+    $clean = preg_replace($pattern, $multiline ? '' : ' ', (string)$value) ?? '';
+    return trim($multiline ? str_replace("\r\n", "\n", $clean) : (preg_replace('/\s+/u', ' ', $clean) ?? ''));
+}
+
+/** File-backed sliding-window rate limiter (zero DB migrations; atomic via flock). */
+function rateLimitAllow(string $bucket, string $key, int $maxAttempts, int $windowSeconds): bool
+{
+    $dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'troddac_rl';
+    if (!is_dir($dir) && !@mkdir($dir, 0700, true) && !is_dir($dir)) {
+        return true; // fail open if temp dir is unwritable
+    }
+    $path = $dir . DIRECTORY_SEPARATOR . hash('sha256', $bucket . '|' . $key) . '.json';
+    $fp = @fopen($path, 'c+');
+    if ($fp === false) {
+        return true;
+    }
+    $allowed = true;
+    try {
+        if (flock($fp, LOCK_EX)) {
+            $raw = stream_get_contents($fp);
+            $now = time();
+            $cutoff = $now - $windowSeconds;
+            $hits = json_decode($raw ?: '[]', true);
+            $hits = is_array($hits) ? array_values(array_filter($hits, static fn($t): bool => is_int($t) && $t > $cutoff)) : [];
+            if (count($hits) >= $maxAttempts) {
+                $allowed = false;
+            } else {
+                $hits[] = $now;
+            }
+            ftruncate($fp, 0);
+            rewind($fp);
+            fwrite($fp, json_encode($hits));
+            fflush($fp);
+            flock($fp, LOCK_UN);
+        }
+    } finally {
+        fclose($fp);
+    }
+    return $allowed;
+}
+
 function requireLogin(): array
 {
     startSecureSession();
@@ -221,6 +286,7 @@ function requireLogin(): array
         }
         redirect('login.php');
     }
+    sendNoCacheHeaders();
     return $user;
 }
 
@@ -297,6 +363,7 @@ function requireApiRole(array $roles, bool $checkCsrf = true, bool $releaseSessi
         // Read-only polling endpoints must not hold the session lock, or they queue behind each other.
         session_write_close();
     }
+    sendNoCacheHeaders();
     return $user;
 }
 

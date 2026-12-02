@@ -11,6 +11,19 @@ $live    = (int)$pdo->query("SELECT COUNT(*) FROM bookings WHERE status IN ('ass
 $online  = (int)$pdo->query("SELECT COUNT(*) FROM drivers WHERE status = 'online' AND is_active = 1")->fetchColumn();
 $board   = $pdo->query('SELECT driver_name, availability, default_unit_plate, active_booking_code, next_route_code, next_route_start FROM v_driver_board ORDER BY driver_name')->fetchAll();
 
+// Smart routing coverage warnings (routes without eligible drivers or unfilled slots in the last 24h)
+$routesWithoutDrivers = $pdo->query("SELECT r.code, r.name FROM routes r
+                                      WHERE r.is_active = 1
+                                        AND NOT EXISTS (
+                                            SELECT 1 FROM driver_route_eligibility e
+                                              JOIN drivers d ON d.id = e.driver_id
+                                              JOIN users u ON u.id = d.user_id
+                                             WHERE e.route_id = r.id AND e.is_eligible = 1 AND d.is_active = 1 AND u.is_active = 1
+                                        )
+                                      ORDER BY r.code")->fetchAll();
+$unfilledCount = (int)$pdo->query("SELECT COUNT(*) FROM engine_decisions
+                                    WHERE decision = 'unfilled' AND created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)")->fetchColumn();
+
 dashHeader('Operator Dashboard', 'operator_dashboard.php');
 ?>
         <div class="greet"><div><h2>Hello, <?= e($user['full_name']) ?></h2><p>Monitoring overview.</p></div></div>
@@ -21,6 +34,22 @@ dashHeader('Operator Dashboard', 'operator_dashboard.php');
             </div>
             <a class="btn" href="operator_trips.php">View trips</a>
         </div>
+        <?php if ($routesWithoutDrivers || $unfilledCount > 0): ?>
+            <div class="panel glass">
+                <div class="panel-head">
+                    <h3>Route coverage alerts</h3>
+                    <a href="operator_assignments.php">Open Official routes</a>
+                </div>
+                <div class="coverage-alerts" style="margin-bottom:0">
+                    <?php foreach ($routesWithoutDrivers as $rw): ?>
+                        <div class="coverage-alert warn">Route <?= e($rw['code']) ?> (<?= e($rw['name']) ?>) has no eligible drivers in its rotation queue.</div>
+                    <?php endforeach; ?>
+                    <?php if ($unfilledCount > 0): ?>
+                        <div class="coverage-alert info"><?= $unfilledCount ?> unfilled route slot event(s) recorded in the last 24 hours.</div>
+                    <?php endif; ?>
+                </div>
+            </div>
+        <?php endif; ?>
         <div class="row stats">
             <div class="stat-card glass"><div class="stat-top"><span class="chip"><?= icon('ticket') ?></span>Open bookings</div><div class="stat-body"><b><?= $pending ?></b></div></div>
             <div class="stat-card glass"><div class="stat-top"><span class="chip"><?= icon('map') ?></span>Trips in progress</div><div class="stat-body"><b><?= $live ?></b></div></div>

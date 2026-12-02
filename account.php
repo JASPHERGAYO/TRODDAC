@@ -19,6 +19,10 @@ if (isPost()) {
             flash('error', $result['message'] ?: implode(' ', $result['errors']));
         }
     } elseif ($action === 'password') {
+        if (!rateLimitAllow('pw_change', $user['id'] . '|' . clientIp(), 8, 900)) {
+            flash('error', 'Too many password change attempts. Please wait a few minutes and try again.');
+            redirect('account.php');
+        }
         $current = (string)($_POST['current_password'] ?? '');
         $new     = (string)($_POST['new_password'] ?? '');
         $confirm = (string)($_POST['confirm_password'] ?? '');
@@ -36,6 +40,7 @@ if (isPost()) {
             db()->prepare('UPDATE users SET password = ? WHERE id = ?')
                 ->execute([password_hash($new, PASSWORD_DEFAULT), $user['id']]);
             session_regenerate_id(true);
+            $_SESSION['csrf'] = bin2hex(random_bytes(32));
             flash('success', 'Password changed.');
         }
     }

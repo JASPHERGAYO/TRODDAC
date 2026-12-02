@@ -20,6 +20,8 @@ if (isPost()) {
 
     if (!verifyCsrf()) {
         $general = 'Your session expired. Please try again.';
+    } elseif (!rateLimitAllow('register', clientIp(), 15, 900)) {
+        $general = 'Too many registration attempts. Please wait a few minutes and try again.';
     } elseif ($password !== $confirm) {
         $errors['confirm'] = 'The two passwords do not match.';
     } else {
@@ -43,8 +45,10 @@ function fieldError(array $errors, string $key): string
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-    <meta name="theme-color" content="#0b6b23">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+    <meta name="color-scheme" content="light dark">
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f6f8">
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0e1319">
     <title>Create passenger account - TRODDAC</title>
     <link rel="icon" type="image/png" href="logo/logo.png">
     <link rel="preload" href="assets/fonts/public-sans-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
@@ -168,10 +172,7 @@ function fieldError(array $errors, string $key): string
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
                     Back
                 </a>
-                <button type="submit" class="btn btn-submit">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-                    Create Account
-                </button>
+                <button type="submit" class="btn btn-submit">Create Account</button>
             </div>
         </form>
     </main>

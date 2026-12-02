@@ -1,6 +1,9 @@
 <?php
 // Central configuration for the TRODDAC system (XAMPP defaults).
-return [
+$config = [
+    'timezone'    => 'Asia/Manila',
+    'db_timezone' => '+08:00',
+
     'db' => [
         'host'    => '127.0.0.1',
         'port'    => 3306,
@@ -44,3 +47,39 @@ return [
     // How often the browser asks the server for updates.
     'poll_seconds' => 4,
 ];
+
+$envMap = [
+    'TRODDAC_DB_HOST' => 'host',
+    'TRODDAC_DB_PORT' => 'port',
+    'TRODDAC_DB_NAME' => 'name',
+    'TRODDAC_DB_USER' => 'user',
+    'TRODDAC_DB_PASS' => 'pass',
+];
+foreach ($envMap as $envKey => $dbKey) {
+    $val = getenv($envKey);
+    if ($val !== false && $val !== '') {
+        $config['db'][$dbKey] = $dbKey === 'port' ? (int)$val : $val;
+    }
+}
+
+$localFile = __DIR__ . '/config.local.php';
+if (is_file($localFile)) {
+    $local = require $localFile;
+    if (is_array($local)) {
+        if (isset($local['db']) && is_array($local['db'])) {
+            $config['db'] = array_replace($config['db'], $local['db']);
+        }
+        foreach ($local as $key => $value) {
+            if ($key === 'db') {
+                continue;
+            }
+            if (isset($config[$key]) && is_array($config[$key]) && is_array($value) && !array_is_list($config[$key])) {
+                $config[$key] = array_replace($config[$key], $value);
+            } else {
+                $config[$key] = $value;
+            }
+        }
+    }
+}
+
+return $config;

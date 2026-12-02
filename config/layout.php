@@ -18,6 +18,10 @@ function icon(string $name): string
         'flag'     => '<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>',
         'shield'   => '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
         'camera'   => '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
+        'moon'     => '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>',
+        'sun'      => '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>',
+        'menu'     => '<path d="M4 7h16M4 12h16M4 17h16"/>',
+        'close'    => '<path d="M18 6L6 18M6 6l12 12"/>',
     ];
     return '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' . ($paths[$name] ?? '') . '</svg>';
 }
@@ -29,7 +33,16 @@ function roleNav(string $role): array
         'passenger' => [['Home', 'home', 'passenger_dashboard.php'], ['Book', 'pin', 'passenger_book.php'], ['My trips', 'clock', 'passenger_history.php'], ['Report', 'flag', 'passenger_report.php']],
         'driver'    => [['Home', 'home', 'driver_dashboard.php']],
         'operator'  => [['Home', 'home', 'operator_dashboard.php'], ['Trips', 'map', 'operator_trips.php'], ['Routes', 'clock', 'operator_assignments.php']],
-        'officer'   => [['Home', 'home', 'officer_dashboard.php'], ['Users', 'users', 'officer_users.php'], ['Routes', 'clock', 'operator_assignments.php'], ['Fares', 'coin', 'officer_fares.php'], ['Reports', 'flag', 'officer_reports.php']],
+        'officer'   => [
+            ['Home', 'home', 'officer_dashboard.php'],
+            ['Trips', 'map', 'operator_trips.php'],
+            ['Routes', 'clock', 'operator_assignments.php'],
+            ['Fleet', 'car', 'officer_fleet.php'],
+            ['Users', 'users', 'officer_users.php'],
+            ['Fares', 'coin', 'officer_fares.php'],
+            ['Reports', 'flag', 'officer_reports.php'],
+            ['Analytics', 'chart', 'officer_analytics.php'],
+        ],
         default     => [],
     };
     $items[] = ['Account', 'user', 'account.php'];
@@ -72,13 +85,22 @@ function routeStops(string $from, string $to): string
 }
 
 /** Renders the circular user avatar (photo when uploaded, initial otherwise). */
-function userAvatarHtml(?array $user, string $sizeClass = 'sm'): string
+function userAvatarHtml(?array $user, string $sizeClass = 'sm', bool $liveSync = true): string
 {
     $url     = userAvatarUrl($user);
     $initial = e(strtoupper(firstChar((string)($user['full_name'] ?? '?'))));
     $cls     = trim('avatar ' . $sizeClass . ($url ? ' has-photo' : ''));
     $inner   = $url ? '<img src="' . e($url) . '" alt="" class="avatar-img">' : $initial;
-    return '<span class="' . $cls . '" data-user-avatar>' . $inner . '</span>';
+    $attr    = $liveSync ? ' data-user-avatar' : '';
+    return '<span class="' . $cls . '"' . $attr . '>' . $inner . '</span>';
+}
+
+/** Appends ?v=<mtime> so browsers never run stale cached CSS/JS after updates. */
+function assetUrl(string $rel): string
+{
+    $full = dirname(__DIR__) . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $rel);
+    $v    = is_file($full) ? (int)filemtime($full) : 1;
+    return $rel . '?v=' . $v;
 }
 
 /** $opts: 'maps' => true loads Leaflet's stylesheet for pages with a map. */
@@ -98,25 +120,29 @@ function dashHeader(string $title, string $activeHref, array $opts = []): void
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-    <meta name="theme-color" content="#0b6b23">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+    <meta name="color-scheme" content="light dark">
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#161d24">
     <meta name="csrf-token" content="<?= e(csrfToken()) ?>">
     <title><?= e($title) ?> - TRODDAC</title>
     <link rel="icon" type="image/png" href="logo/logo.png">
     <link rel="preload" href="assets/fonts/public-sans-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
-    <link rel="stylesheet" href="assets/css/style.css">
+    <script>(function(){try{var t=localStorage.getItem('trd_theme');if(t==='dark'||(!t&&window.matchMedia('(prefers-color-scheme:dark)').matches)){document.documentElement.dataset.theme='dark';}}catch(e){}})();</script>
+    <link rel="stylesheet" href="<?= e(assetUrl('assets/css/style.css')) ?>">
     <?php if (!empty($opts['maps'])): ?><link rel="stylesheet" href="assets/vendor/leaflet/leaflet.css"><?php endif; ?>
-    <link rel="stylesheet" href="assets/css/dashboard.css">
+    <link rel="stylesheet" href="<?= e(assetUrl('assets/css/dashboard.css')) ?>">
 </head>
 <body class="dash role-<?= e($role) ?>">
 <div class="app">
-    <nav class="sidebar" aria-label="Main">
+    <nav class="sidebar" id="app-sidebar" aria-label="Main">
         <div class="side-brand">
             <img src="logo/logo.png" alt="TRODDAC Seal" class="logo-seal lg">
             <div class="side-brand-text">
                 <strong>TRODDAC</strong>
                 <span class="portal-name"><?= $portalTitle ?></span>
             </div>
+            <button type="button" class="nav-close" data-nav-close aria-label="Close menu"><?= icon('close') ?></button>
         </div>
         <p class="side-label">Menu</p>
         <div class="side-nav">
@@ -133,9 +159,11 @@ function dashHeader(string $title, string $activeHref, array $opts = []): void
             </form>
         </div>
     </nav>
+    <div class="nav-backdrop" id="nav-backdrop" data-nav-close aria-hidden="true"></div>
 
     <div class="workspace">
         <header class="topbar">
+            <button type="button" class="nav-toggle" id="nav-toggle" data-nav-open aria-label="Open menu" aria-controls="app-sidebar" aria-expanded="false"><?= icon('menu') ?></button>
             <div class="logo">
                 <img src="logo/logo.png" alt="TRODDAC Seal" class="logo-seal">
                 <div class="logo-text">
@@ -150,6 +178,10 @@ function dashHeader(string $title, string $activeHref, array $opts = []): void
             <div class="who">
                 <span class="top-date"><?= e(date('D, M j')) ?></span>
                 <span class="role-tag"><?= $roleName ?></span>
+                <button type="button" class="theme-toggle" data-theme-toggle aria-label="Toggle dark mode" aria-pressed="false" title="Switch to dark mode">
+                    <span class="ico-moon" aria-hidden="true"><?= icon('moon') ?></span>
+                    <span class="ico-sun" aria-hidden="true"><?= icon('sun') ?></span>
+                </button>
                 <?= $avatarBtn ?>
                 <form method="post" action="logout.php" class="logout-form mobile-logout"><?= csrfField() ?><button type="submit" aria-label="Log out" title="Log out"><?= icon('logout') ?></button></form>
             </div>
@@ -227,13 +259,13 @@ function dashFooter(array $scripts = [], array $boot = [], bool $maps = false): 
 </div>
 <?php
     echo '<script type="application/json" id="boot">' . json_encode($boot, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP) . "</script>\n";
-    echo '<script src="assets/js/boot.js"></script>' . "\n";
+    echo '<script src="' . e(assetUrl('assets/js/boot.js')) . '"></script>' . "\n";
     if ($maps) {
         echo '<script src="assets/vendor/leaflet/leaflet.js"></script>' . "\n";
-        echo '<script src="assets/js/maps.js"></script>' . "\n";
+        echo '<script src="' . e(assetUrl('assets/js/maps.js')) . '"></script>' . "\n";
     }
     foreach ($scripts as $file) {
-        echo '<script src="assets/js/' . e($file) . '"></script>' . "\n";
+        echo '<script src="' . e(assetUrl('assets/js/' . $file)) . '"></script>' . "\n";
     }
     echo "</body>\n</html>\n";
 }

@@ -9,6 +9,10 @@ if (!isPost()) {
     jsonOut(['ok' => false, 'error' => 'Method not allowed.'], 405);
 }
 
+if (!rateLimitAllow('avatar_upload', $user['id'] . '|' . clientIp(), 15, 600)) {
+    jsonOut(['ok' => false, 'error' => 'Too many upload requests. Please wait a moment and try again.'], 429);
+}
+
 if (!schemaHas('users', 'profile_picture')) {
     jsonOut(['ok' => false, 'error' => SCHEMA_HELP], 503);
 }
