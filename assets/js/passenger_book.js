@@ -28,7 +28,7 @@
     }
 
     function inArea(lat, lng) {
-        return TRD.haversineKm(area.center[0], area.center[1], lat, lng) <= area.radiusKm;
+        return M.inArea ? M.inArea(lat, lng) : TRD.haversineKm(area.center[0], area.center[1], lat, lng) <= area.radiusKm;
     }
 
     function setMode(mode) {
@@ -155,14 +155,18 @@
         const text = els.q.value.trim();
         if (text.length < 3) { say('Type at least 3 letters to search.', 'error'); return; }
         els.results.innerHTML = '<li class="hint">Searching...</li>';
-        const lat = area.center[0], lng = area.center[1], d = 0.3;
-        const url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&countrycodes=ph&q=' + encodeURIComponent(text)
-            + '&viewbox=' + (lng - d) + ',' + (lat + d) + ',' + (lng + d) + ',' + (lat - d);
+        const b = Array.isArray(area.bounds) && area.bounds.length === 2 ? area.bounds : null;
+        const viewbox = b
+            ? (b[0][1] + ',' + b[1][0] + ',' + b[1][1] + ',' + b[0][0])
+            : ((area.center[1] - 0.08) + ',' + (area.center[0] + 0.08) + ',' + (area.center[1] + 0.08) + ',' + (area.center[0] - 0.08));
+        const url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&countrycodes=ph&bounded=1&q=' + encodeURIComponent(text)
+            + '&viewbox=' + viewbox;
         try {
             const res = await fetch(url, { headers: { Accept: 'application/json' } });
-            const list = await res.json();
+            const raw = await res.json();
+            const list = (Array.isArray(raw) ? raw : []).filter((item) => inArea(parseFloat(item.lat), parseFloat(item.lon)));
             els.results.innerHTML = '';
-            if (!list.length) { els.results.innerHTML = '<li class="hint">No places found. Try another name or tap the map.</li>'; return; }
+            if (!list.length) { els.results.innerHTML = '<li class="hint">No places found inside Dasmariñas City. Try another name or tap the map.</li>'; return; }
             list.forEach((item) => {
                 const li = document.createElement('li');
                 const b = document.createElement('button');

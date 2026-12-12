@@ -1,5 +1,7 @@
 <?php
 // Central configuration for the TRODDAC system (XAMPP defaults).
+$dasmaBoundary = require __DIR__ . '/dasmarinas_boundary.php';
+
 $config = [
     'timezone'    => 'Asia/Manila',
     'db_timezone' => '+08:00',
@@ -26,11 +28,11 @@ $config = [
         'avg_speed_kmh'        => 20,
     ],
 
-    // Bookings must start and end inside this circle (Dasmarinas City centre).
+    // Bookings must start and end inside Dasmarinas City, Cavite.
     'service_area' => [
         'center_lat' => 14.3294,
         'center_lng' => 120.9367,
-        'radius_km'  => 25,
+        'radius_km'  => 10,
     ],
     // An available booking nobody accepts within this many minutes is closed (the passenger can book again).
     'booking_expiry_minutes' => 15,
@@ -41,7 +43,12 @@ $config = [
     'map' => [
         'tile_url'     => 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
         'attribution'  => '&copy; OpenStreetMap contributors',
-        'default_zoom' => 14,
+        'default_zoom' => 13,
+        'min_zoom'     => 12,
+        'view_center'  => $dasmaBoundary['center'],
+        // Exact Dasmarinas City, Cavite administrative boundary (OSM relation/1488071)
+        'bounds'       => $dasmaBoundary['bounds'],
+        'polygon'      => $dasmaBoundary['polygon'],
     ],
 
     // How often the browser asks the server for updates.

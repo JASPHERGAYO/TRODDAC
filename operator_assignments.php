@@ -64,6 +64,9 @@ if (isPost()) {
             if ($lngNum === null || $lngNum < -180 || $lngNum > 180) {
                 $tErr['terminal_lng'] = 'Enter a valid longitude (-180 to 180).';
             }
+            if (!$tErr && !insideServiceArea($latNum, $lngNum)) {
+                $tErr['terminal_lat'] = 'Pick a terminal location inside Dasmariñas City, Cavite.';
+            }
 
             if ($tErr) {
                 $_SESSION['terminal_form'] = ['old' => $_POST, 'errors' => $tErr];

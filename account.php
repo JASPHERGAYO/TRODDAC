@@ -3,6 +3,7 @@ require __DIR__ . '/config/auth.php';
 require __DIR__ . '/config/layout.php';
 require __DIR__ . '/lib/Accounts.php';
 $user = requireLogin();
+$canChangePassword = !in_array($user['role'], ['passenger', 'driver'], true);
 
 if (isPost()) {
     if (!verifyCsrf()) {
@@ -19,6 +20,10 @@ if (isPost()) {
             flash('error', $result['message'] ?: implode(' ', $result['errors']));
         }
     } elseif ($action === 'password') {
+        if (!$canChangePassword) {
+            flash('error', 'Password changes are not available for this account.');
+            redirect('account.php');
+        }
         if (!rateLimitAllow('pw_change', $user['id'] . '|' . clientIp(), 8, 900)) {
             flash('error', 'Too many password change attempts. Please wait a few minutes and try again.');
             redirect('account.php');
@@ -57,8 +62,8 @@ dashHeader('My account', 'account.php');
 ?>
         <div class="greet"><h2>My account</h2><p><?= e(ROLE_LABEL[$user['role']]) ?> &middot; <?= e($user['username']) ?> &middot; <?= e($user['email']) ?></p></div>
 
-        <div class="row two">
-            <div class="panel glass">
+        <div class="<?= $canChangePassword ? 'row two' : 'row' ?>">
+            <div class="panel glass"<?= $canChangePassword ? '' : ' style="max-width:560px"' ?>>
                 <h3>Profile</h3>
                 <div class="account-avatar-row">
                     <?= userAvatarHtml($user, 'lg') ?>
@@ -83,6 +88,7 @@ dashHeader('My account', 'account.php');
                     <button class="btn" type="submit">Save profile</button>
                 </form>
             </div>
+            <?php if ($canChangePassword): ?>
             <div class="panel glass">
                 <h3>Change password</h3>
                 <form method="post" action="account.php">
@@ -96,5 +102,6 @@ dashHeader('My account', 'account.php');
                     <button class="btn" type="submit">Change password</button>
                 </form>
             </div>
+            <?php endif; ?>
         </div>
 <?php dashFooter();

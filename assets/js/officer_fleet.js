@@ -77,10 +77,15 @@
                 ftPin = M.marker(ftMap, 'pickup', 'T', lat, lng, { draggable: true });
                 ftPin.on('dragend', (ev) => {
                     const ll = ev.target.getLatLng();
+                    if (M.inArea && !M.inArea(ll.lat, ll.lng)) {
+                        ftPin.setLatLng([parseFloat(tLat.value) || lat, parseFloat(tLng.value) || lng]);
+                        return;
+                    }
                     tLat.value = ll.lat.toFixed(7);
                     tLng.value = ll.lng.toFixed(7);
                 });
                 ftMap.on('click', (ev) => {
+                    if (M.inArea && !M.inArea(ev.latlng.lat, ev.latlng.lng)) return;
                     ftPin.setLatLng(ev.latlng);
                     tLat.value = ev.latlng.lat.toFixed(7);
                     tLng.value = ev.latlng.lng.toFixed(7);

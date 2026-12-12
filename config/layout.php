@@ -226,8 +226,12 @@ function dashFooter(array $scripts = [], array $boot = [], bool $maps = false): 
             'tileUrl'     => $cfg['map']['tile_url'],
             'attribution' => $cfg['map']['attribution'],
             'zoom'        => $cfg['map']['default_zoom'],
+            'minZoom'     => (int)($cfg['map']['min_zoom'] ?? 12),
             'center'      => [$cfg['service_area']['center_lat'], $cfg['service_area']['center_lng']],
+            'viewCenter'  => $cfg['map']['view_center'] ?? [$cfg['service_area']['center_lat'], $cfg['service_area']['center_lng']],
             'radiusKm'    => $cfg['service_area']['radius_km'],
+            'bounds'      => $cfg['map']['bounds'] ?? null,
+            'polygon'     => $cfg['map']['polygon'] ?? null,
         ],
     ];
     echo "        </main>\n    </div>\n</div>\n";

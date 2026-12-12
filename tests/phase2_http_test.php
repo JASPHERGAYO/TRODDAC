@@ -206,10 +206,19 @@ check((new Http($base))->login($tmp, 'Secret123')['status'] === 200 && (new Http
 
 echo PHP_EOL . "== Account page ==" . PHP_EOL;
 $me = new Http($base); $me->login($tmp, $m[1] ?? '');
-$me->post('account.php', ['action' => 'password', 'current_password' => 'not-it', 'new_password' => 'NewSecret99', 'confirm_password' => 'NewSecret99']);
-check((new Http($base))->login($tmp, 'NewSecret99')['status'] === 200, 'password change needs the right current password');
+check(!str_contains($me->request('GET', 'account.php')['body'], 'Change password') && !str_contains($clients['driver']->request('GET', 'account.php')['body'], 'Change password'), 'passenger and driver account pages hide Change password');
 $me->post('account.php', ['action' => 'password', 'current_password' => $m[1] ?? '', 'new_password' => 'NewSecret99', 'confirm_password' => 'NewSecret99']);
-check((new Http($base))->login($tmp, 'NewSecret99')['status'] === 302, 'a user can change their own password');
+check((new Http($base))->login($tmp, 'NewSecret99')['status'] === 200, 'passenger password change via account.php is blocked');
+
+$opName = 'tmp_op' . bin2hex(random_bytes(2));
+$off->post('officer_users.php', ['action' => 'create', 'role' => 'operator', 'first_name' => 'Tmp', 'last_name' => 'Operator', 'middle_initial' => '', 'username' => $opName, 'email' => "$opName@example.test", 'phone' => '']);
+preg_match('/id="secret-pw">(Tr[0-9a-f]{8}9)</', $off->request('GET', 'officer_users.php')['body'], $mOp);
+$opMe = new Http($base); $opMe->login($opName, $mOp[1] ?? '');
+$opMe->post('account.php', ['action' => 'password', 'current_password' => 'not-it', 'new_password' => 'NewSecret99', 'confirm_password' => 'NewSecret99']);
+check((new Http($base))->login($opName, 'NewSecret99')['status'] === 200, 'password change needs the right current password');
+$opMe->post('account.php', ['action' => 'password', 'current_password' => $mOp[1] ?? '', 'new_password' => 'NewSecret99', 'confirm_password' => 'NewSecret99']);
+check((new Http($base))->login($opName, 'NewSecret99')['status'] === 302, 'an operator/officer can change their own password');
+
 $me->post('account.php', ['action' => 'profile', 'first_name' => 'Renamed', 'last_name' => 'Person', 'middle_initial' => '', 'phone' => '0917 123 4567']);
 check(dbVal($pdo, 'SELECT full_name FROM users WHERE username = ?', [$tmp]) === 'Renamed Person', 'a user can update their profile');
 

@@ -197,7 +197,7 @@
         let rWpPins = [];
 
         function inArea(lat, lng) {
-            return TRD.haversineKm(area.center[0], area.center[1], lat, lng) <= area.radiusKm;
+            return M.inArea ? M.inArea(lat, lng) : TRD.haversineKm(area.center[0], area.center[1], lat, lng) <= area.radiusKm;
         }
 
         function setPickMode(mode) {
@@ -653,10 +653,15 @@
                 tPin = M.marker(tMap, 'pickup', 'T', lat, lng, { draggable: true });
                 tPin.on('dragend', (ev) => {
                     const ll = ev.target.getLatLng();
+                    if (M.inArea && !M.inArea(ll.lat, ll.lng)) {
+                        tPin.setLatLng([parseFloat(tLat.value) || lat, parseFloat(tLng.value) || lng]);
+                        return;
+                    }
                     tLat.value = ll.lat.toFixed(7);
                     tLng.value = ll.lng.toFixed(7);
                 });
                 tMap.on('click', (ev) => {
+                    if (M.inArea && !M.inArea(ev.latlng.lat, ev.latlng.lng)) return;
                     tPin.setLatLng(ev.latlng);
                     tLat.value = ev.latlng.lat.toFixed(7);
                     tLng.value = ev.latlng.lng.toFixed(7);

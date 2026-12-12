@@ -1,13 +1,79 @@
-// Leaflet helpers shared by the passenger, driver and operator screens.
+// Leaflet helpers shared by the passenger, driver, operator and officer screens.
 (function () {
     const TRD = window.TRD;
     const cfg = TRD.boot.map;
 
     const M = {};
 
+    function cityBounds() {
+        return Array.isArray(cfg.bounds) && cfg.bounds.length === 2 ? cfg.bounds : null;
+    }
+
+    function cityPolygon() {
+        return Array.isArray(cfg.polygon) && cfg.polygon.length >= 3 ? cfg.polygon : null;
+    }
+
+    function pointInPolygon(lat, lng, poly) {
+        let inside = false;
+        for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+            const yi = poly[i][0], xi = poly[i][1];
+            const yj = poly[j][0], xj = poly[j][1];
+            if (((yi > lat) !== (yj > lat)) && (lng < (xj - xi) * (lat - yi) / (yj - yi) + xi)) {
+                inside = !inside;
+            }
+        }
+        return inside;
+    }
+
+    M.inArea = function (lat, lng) {
+        const b = cityBounds();
+        if (b) {
+            const [[s, w], [n, e]] = b;
+            if (lat < s || lat > n || lng < w || lng > e) return false;
+        }
+        const poly = cityPolygon();
+        if (poly) {
+            return pointInPolygon(lat, lng, poly);
+        }
+        return TRD.haversineKm(cfg.center[0], cfg.center[1], lat, lng) <= cfg.radiusKm;
+    };
+
     M.create = function (elementId, options = {}) {
-        const map = L.map(elementId, { zoomControl: true, tap: true }).setView(options.center || cfg.center, options.zoom || cfg.zoom);
-        L.tileLayer(cfg.tileUrl, { maxZoom: 19, attribution: cfg.attribution }).addTo(map);
+        const b = cityBounds();
+        const poly = cityPolygon();
+        const mapOpts = {
+            zoomControl: true,
+            tap: true,
+            minZoom: options.minZoom || cfg.minZoom || 12,
+            maxZoom: options.maxZoom || 19,
+        };
+        if (b) {
+            mapOpts.maxBounds = L.latLngBounds(b).pad(0.06);
+            mapOpts.maxBoundsViscosity = 1.0;
+        }
+        const initialCenter = options.center || cfg.viewCenter || cfg.center;
+        const map = L.map(elementId, mapOpts).setView(initialCenter, options.zoom || cfg.zoom);
+        L.tileLayer(cfg.tileUrl, {
+            minZoom: mapOpts.minZoom,
+            maxZoom: mapOpts.maxZoom,
+            attribution: cfg.attribution,
+        }).addTo(map);
+
+        // Visually mask everything outside Dasmarinas City, Cavite so the map is cut out to the city.
+        if (poly || b) {
+            const outer = [[90, -180], [90, 180], [-90, 180], [-90, -180]];
+            const hole = poly || [[b[0][0], b[0][1]], [b[1][0], b[0][1]], [b[1][0], b[1][1]], [b[0][0], b[1][1]]];
+            L.polygon([outer, hole], {
+                stroke: true,
+                color: '#1f6feb',
+                weight: 2,
+                opacity: 0.65,
+                fillColor: '#eef2f6',
+                fillOpacity: 0.85,
+                interactive: false,
+            }).addTo(map);
+        }
+
         // Leaflet measures the box on creation; re-measure once layout has settled (phones rotate, panels resize).
         setTimeout(() => map.invalidateSize(), 250);
         window.addEventListener('resize', () => map.invalidateSize());
@@ -16,6 +82,10 @@
     };
 
     M.serviceArea = function (map) {
+        const poly = cityPolygon();
+        if (poly) {
+            return L.polygon(poly, { color: '#1f6feb', weight: 1.5, opacity: 0.35, fill: false, dashArray: '5 6', interactive: false }).addTo(map);
+        }
         return L.circle(cfg.center, { radius: cfg.radiusKm * 1000, color: '#3f8cff', weight: 1, fill: false, dashArray: '6 8', interactive: false }).addTo(map);
     };
 

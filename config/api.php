@@ -57,9 +57,40 @@ function haversineKm(float $lat1, float $lng1, float $lat2, float $lng2): float
     return 2 * $r * asin(min(1.0, sqrt($a)));
 }
 
+function pointInPolygon(float $lat, float $lng, array $polygon): bool
+{
+    $n = count($polygon);
+    if ($n < 3) {
+        return false;
+    }
+    $inside = false;
+    for ($i = 0, $j = $n - 1; $i < $n; $j = $i++) {
+        $yi = (float)$polygon[$i][0];
+        $xi = (float)$polygon[$i][1];
+        $yj = (float)$polygon[$j][0];
+        $xj = (float)$polygon[$j][1];
+        if ((($yi > $lat) !== ($yj > $lat)) && ($lng < ($xj - $xi) * ($lat - $yi) / ($yj - $yi) + $xi)) {
+            $inside = !$inside;
+        }
+    }
+    return $inside;
+}
+
 function insideServiceArea(float $lat, float $lng): bool
 {
-    $a = appConfig()['service_area'];
+    $cfg = appConfig();
+    $bounds = $cfg['map']['bounds'] ?? null;
+    if (is_array($bounds) && count($bounds) === 2) {
+        [$sw, $ne] = $bounds;
+        if ($lat < $sw[0] || $lat > $ne[0] || $lng < $sw[1] || $lng > $ne[1]) {
+            return false;
+        }
+    }
+    $polygon = $cfg['map']['polygon'] ?? null;
+    if (is_array($polygon) && count($polygon) >= 3) {
+        return pointInPolygon($lat, $lng, $polygon);
+    }
+    $a = $cfg['service_area'];
     return haversineKm($a['center_lat'], $a['center_lng'], $lat, $lng) <= $a['radius_km'];
 }
 
