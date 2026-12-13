@@ -13,7 +13,7 @@ if (!$driver): ?>
         <div class="greet"><h2>Hello, <?= e($user['full_name']) ?></h2></div>
         <div class="panel glass"><p class="note">Your driver profile has not been set up yet. Ask the Association Officer.</p></div>
 <?php dashFooter(); return; endif; ?>
-        <div class="greet"><h2>Hello, <?= e($user['full_name']) ?></h2><p>Unit <?= e($driver['plate_number'] ?? 'not assigned') ?> &middot; License <span class="mono"><?= e($driver['license_number']) ?></span></p></div>
+        <div class="greet"><div><h2>Hello, <?= e($user['full_name']) ?></h2><p>Unit <?= e($driver['plate_number'] ?? 'not assigned') ?> &middot; License <span class="mono"><?= e($driver['license_number']) ?></span></p></div><a class="small-btn" href="driver_history.php">My rides</a></div>
 
         <div class="panel glass switch-card">
             <div>
