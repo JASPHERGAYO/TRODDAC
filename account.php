@@ -3,7 +3,9 @@ require __DIR__ . '/config/auth.php';
 require __DIR__ . '/config/layout.php';
 require __DIR__ . '/lib/Accounts.php';
 $user = requireLogin();
-$canChangePassword = !in_array($user['role'], ['passenger', 'driver'], true);
+$isSelfServiceRestricted = in_array($user['role'], ['passenger', 'driver'], true);
+$canChangePassword = !$isSelfServiceRestricted;
+$canEditName       = !$isSelfServiceRestricted;
 
 if (isPost()) {
     if (!verifyCsrf()) {
@@ -13,7 +15,7 @@ if (isPost()) {
     $action = (string)($_POST['action'] ?? '');
 
     if ($action === 'profile') {
-        $result = Accounts::updateProfile(db(), (int)$user['id'], $_POST);
+        $result = Accounts::updateProfile(db(), (int)$user['id'], $_POST, $canEditName);
         if ($result['ok']) {
             flash('success', 'Profile updated.');
         } else {
@@ -53,17 +55,36 @@ if (isPost()) {
 }
 
 $names = ['first_name' => '', 'last_name' => '', 'middle_initial' => ''];
-if (schemaHas('users', 'first_name')) {
+if ($canEditName && schemaHas('users', 'first_name')) {
     $st = db()->prepare('SELECT first_name, last_name, middle_initial FROM users WHERE id = ?');
     $st->execute([$user['id']]);
     $names = $st->fetch() ?: $names;
+}
+
+$accountCreatedAt = '';
+$driverDetails = null;
+if (!$canChangePassword) {
+    $st = db()->prepare('SELECT created_at FROM users WHERE id = ?');
+    $st->execute([$user['id']]);
+    $accountCreatedAt = (string)($st->fetchColumn() ?: '');
+
+    if ($user['role'] === 'driver') {
+        $st = db()->prepare(
+            'SELECT d.license_number, d.license_expiry, tu.body_number, tu.plate_number
+               FROM drivers d
+               LEFT JOIN tricycle_units tu ON tu.id = d.default_unit_id
+              WHERE d.user_id = ? LIMIT 1'
+        );
+        $st->execute([$user['id']]);
+        $driverDetails = $st->fetch() ?: null;
+    }
 }
 dashHeader('My account', 'account.php');
 ?>
         <div class="greet"><h2>My account</h2><p><?= e(ROLE_LABEL[$user['role']]) ?> &middot; <?= e($user['username']) ?> &middot; <?= e($user['email']) ?></p></div>
 
-        <div class="<?= $canChangePassword ? 'row two' : 'row' ?>">
-            <div class="panel glass"<?= $canChangePassword ? '' : ' style="max-width:560px"' ?>>
+        <div class="row two">
+            <div class="panel glass">
                 <h3>Profile</h3>
                 <div class="account-avatar-row">
                     <?= userAvatarHtml($user, 'lg') ?>
@@ -75,6 +96,7 @@ dashHeader('My account', 'account.php');
                 </div>
                 <form method="post" action="account.php">
                     <?= csrfField() ?><input type="hidden" name="action" value="profile">
+                    <?php if ($canEditName): ?>
                     <div class="name-row">
                         <div class="grow"><label for="first_name">First name</label>
                             <input type="text" id="first_name" name="first_name" value="<?= e($names['first_name']) ?>" placeholder="e.g. Juan" maxlength="50" required></div>
@@ -83,6 +105,7 @@ dashHeader('My account', 'account.php');
                     </div>
                     <label for="last_name">Last name</label>
                     <input type="text" id="last_name" name="last_name" value="<?= e($names['last_name']) ?>" placeholder="e.g. Dela Cruz" maxlength="50" required>
+                    <?php endif; ?>
                     <label for="phone">Mobile number</label>
                     <input type="tel" id="phone" name="phone" value="<?= e($user['phone']) ?>" placeholder="e.g. 0917 123 4567">
                     <button class="btn" type="submit">Save profile</button>
@@ -101,6 +124,47 @@ dashHeader('My account', 'account.php');
                     <input type="password" id="confirm_password" name="confirm_password" placeholder="Type the new password again" autocomplete="new-password" required>
                     <button class="btn" type="submit">Change password</button>
                 </form>
+            </div>
+            <?php else: ?>
+            <div class="panel glass">
+                <h3>Account details</h3>
+                <dl class="kv account-kv">
+                    <dt>Full name</dt>
+                    <dd><?= e($user['full_name']) ?></dd>
+                    <dt>Username</dt>
+                    <dd><span class="mono"><?= e($user['username']) ?></span></dd>
+                    <dt>Email</dt>
+                    <dd><?= e($user['email']) ?></dd>
+                    <dt>Role</dt>
+                    <dd><span class="pill <?= e($user['role']) ?>"><?= e(ROLE_LABEL[$user['role']]) ?></span></dd>
+                    <dt>Mobile number</dt>
+                    <dd><?= ($user['phone'] ?? '') !== '' ? e($user['phone']) : '<span class="muted">Not set</span>' ?></dd>
+                    <dt>Account status</dt>
+                    <dd><span class="pill completed">Active</span></dd>
+                    <?php if ($driverDetails): ?>
+                    <dt>Tricycle unit</dt>
+                    <dd><?php
+                        $unitParts = array_values(array_unique(array_filter([
+                            (string)($driverDetails['body_number'] ?? ''),
+                            (string)($driverDetails['plate_number'] ?? ''),
+                        ])));
+                        echo $unitParts ? '<span class="mono">' . e(implode(' / ', $unitParts)) . '</span>' : '<span class="muted">Not assigned</span>';
+                    ?></dd>
+                    <dt>License no.</dt>
+                    <dd><span class="mono"><?= e($driverDetails['license_number']) ?></span></dd>
+                    <?php if (!empty($driverDetails['license_expiry'])): ?>
+                    <dt>License expiry</dt>
+                    <dd><?= e(date('M j, Y', strtotime((string)$driverDetails['license_expiry']))) ?></dd>
+                    <?php endif; ?>
+                    <?php endif; ?>
+                    <?php if ($accountCreatedAt !== ''): ?>
+                    <dt>Member since</dt>
+                    <dd><?= e(date('M j, Y', strtotime($accountCreatedAt))) ?></dd>
+                    <?php endif; ?>
+                    <dt>Last sign-in</dt>
+                    <dd><?= !empty($user['last_login_at']) ? e(date('M j, Y g:i A', strtotime((string)$user['last_login_at']))) : 'First session' ?></dd>
+                </dl>
+                <p class="hint" style="margin-top:14px">Account details are read-only. Contact an Association Officer if you need to update your name, email, or password.</p>
             </div>
             <?php endif; ?>
         </div>

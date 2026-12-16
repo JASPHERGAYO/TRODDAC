@@ -210,13 +210,36 @@ final class Accounts
         }
     }
 
-    /** Updates the signed-in user's own name and phone. */
-    public static function updateProfile(PDO $pdo, int $userId, array $in): array
+    /** Updates the signed-in user's own profile (name and phone, or phone only when name editing is disabled). */
+    public static function updateProfile(PDO $pdo, int $userId, array $in, bool $allowNameEdit = true): array
     {
         if (schemaMissing(self::NEEDS)) {
             return ['ok' => false, 'errors' => [], 'message' => SCHEMA_HELP];
         }
         $v = self::normalize($in);
+        if (!$allowNameEdit) {
+            $errors = [];
+            if ($v['phone'] !== null && !preg_match('/^\+?\d{7,15}$/', $v['phone'])) {
+                $errors['phone'] = 'Enter a valid phone number, for example 0917 123 4567.';
+            }
+            if (!$errors && $v['phone'] !== null) {
+                $st = $pdo->prepare('SELECT username FROM users WHERE phone = ? AND id <> ? LIMIT 1');
+                $st->execute([$v['phone'], $userId]);
+                if ($st->fetch()) {
+                    $errors['phone'] = 'That phone number is already used by another account.';
+                }
+            }
+            if ($errors) {
+                return ['ok' => false, 'errors' => $errors, 'message' => null];
+            }
+            try {
+                $pdo->prepare('UPDATE users SET phone = ? WHERE id = ?')->execute([$v['phone'], $userId]);
+            } catch (PDOException $e) {
+                return self::fromDatabaseError($e);
+            }
+            return ['ok' => true, 'errors' => [], 'message' => null];
+        }
+
         $errors = self::validateName($v);
         if (!$errors) {
             $errors = self::duplicates($pdo, ['username' => '', 'email' => ''] + $v, 'passenger', false, $userId);

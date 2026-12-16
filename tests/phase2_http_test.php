@@ -206,7 +206,19 @@ check((new Http($base))->login($tmp, 'Secret123')['status'] === 200 && (new Http
 
 echo PHP_EOL . "== Account page ==" . PHP_EOL;
 $me = new Http($base); $me->login($tmp, $m[1] ?? '');
-check(!str_contains($me->request('GET', 'account.php')['body'], 'Change password') && !str_contains($clients['driver']->request('GET', 'account.php')['body'], 'Change password'), 'passenger and driver account pages hide Change password');
+$passAcc = $me->request('GET', 'account.php')['body'];
+$drvAcc  = $clients['driver']->request('GET', 'account.php')['body'];
+check(!str_contains($passAcc, 'Change password') && !str_contains($drvAcc, 'Change password'), 'passenger and driver account pages hide Change password');
+check(
+    !str_contains($passAcc, 'name="first_name"') && !str_contains($passAcc, 'name="middle_initial"') && !str_contains($passAcc, 'name="last_name"')
+    && !str_contains($drvAcc, 'name="first_name"') && !str_contains($drvAcc, 'name="middle_initial"') && !str_contains($drvAcc, 'name="last_name"'),
+    'passenger and driver account pages hide First name, M.I. and Last name'
+);
+check(
+    str_contains($passAcc, '<h3>Account details</h3>') && str_contains($drvAcc, '<h3>Account details</h3>')
+    && str_contains($drvAcc, 'License no.'),
+    'passenger and driver account pages show read-only Account details'
+);
 $me->post('account.php', ['action' => 'password', 'current_password' => $m[1] ?? '', 'new_password' => 'NewSecret99', 'confirm_password' => 'NewSecret99']);
 check((new Http($base))->login($tmp, 'NewSecret99')['status'] === 200, 'passenger password change via account.php is blocked');
 
@@ -219,8 +231,18 @@ check((new Http($base))->login($opName, 'NewSecret99')['status'] === 200, 'passw
 $opMe->post('account.php', ['action' => 'password', 'current_password' => $mOp[1] ?? '', 'new_password' => 'NewSecret99', 'confirm_password' => 'NewSecret99']);
 check((new Http($base))->login($opName, 'NewSecret99')['status'] === 302, 'an operator/officer can change their own password');
 
-$me->post('account.php', ['action' => 'profile', 'first_name' => 'Renamed', 'last_name' => 'Person', 'middle_initial' => '', 'phone' => '0917 123 4567']);
-check(dbVal($pdo, 'SELECT full_name FROM users WHERE username = ?', [$tmp]) === 'Renamed Person', 'a user can update their profile');
+$opAcc = $opMe->request('GET', 'account.php')['body'];
+check(str_contains($opAcc, 'name="first_name"') && str_contains($opAcc, 'name="middle_initial"') && str_contains($opAcc, 'name="last_name"'), 'operator account page still shows name fields');
+$opMe->post('account.php', ['action' => 'profile', 'first_name' => 'Renamed', 'last_name' => 'Person', 'middle_initial' => '', 'phone' => '0917 123 4567']);
+check(dbVal($pdo, 'SELECT full_name FROM users WHERE username = ?', [$opName]) === 'Renamed Person', 'an operator can update their profile name');
+
+$beforePassName = dbVal($pdo, 'SELECT full_name FROM users WHERE username = ?', [$tmp]);
+$me->post('account.php', ['action' => 'profile', 'first_name' => 'Forged', 'last_name' => 'Name', 'middle_initial' => 'X', 'phone' => '0917 222 3333']);
+check(
+    dbVal($pdo, 'SELECT phone FROM users WHERE username = ?', [$tmp]) === '09172223333'
+    && dbVal($pdo, 'SELECT full_name FROM users WHERE username = ?', [$tmp]) === $beforePassName,
+    'a passenger can update their mobile number and forged name fields are ignored'
+);
 
 echo '(requireApiRole() is exercised by the Phase 3 endpoints.)' . PHP_EOL;
 
