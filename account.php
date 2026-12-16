@@ -81,7 +81,7 @@ if (!$canChangePassword) {
 }
 dashHeader('My account', 'account.php');
 ?>
-        <div class="greet"><h2>My account</h2><p><?= e(ROLE_LABEL[$user['role']]) ?> &middot; <?= e($user['username']) ?> &middot; <?= e($user['email']) ?></p></div>
+        <div class="greet"><h2>My account</h2></div>
 
         <div class="row two">
             <div class="panel glass">
