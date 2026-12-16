@@ -402,6 +402,7 @@ tbody tr:last-child td { border-bottom: 0; }
 }
 .form-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 14px; }
 
+.dash [hidden] { display: none !important; }
 .dash .btn, .dash .small-btn {
     display: inline-flex; align-items: center; justify-content: center; gap: 8px;
     width: auto; min-height: 44px; margin: 0; padding: 10px 16px;

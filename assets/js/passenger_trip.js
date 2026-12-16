@@ -90,8 +90,9 @@
         renderDriver(b);
         drawMap(b);
 
-        const cancellable = ['available', 'assigned', 'en_route'].includes(b.status);
+        const cancellable = b.status === 'available';
         $('cancel').hidden = !cancellable;
+        $('cancel').disabled = !cancellable;
         $('again').hidden = b.live || b.status === 'available';
 
         if (!['available', 'assigned', 'en_route', 'in_progress'].includes(b.status) && poller) { poller.stop(); poller = null; }
@@ -110,10 +111,9 @@
     }
 
     $('cancel').addEventListener('click', async () => {
-        if (!current || !window.confirm('Cancel this booking?')) return;
+        if (!current || current.status !== 'available' || !window.confirm('Cancel this booking?')) return;
         $('cancel').disabled = true;
         const data = await TRD.api('booking_cancel.php', { method: 'POST', body: { id: current.id } });
-        $('cancel').disabled = false;
         if (!data.ok) { TRD.toast(data.error || 'Could not cancel.', 'error'); }
         load();
     });
