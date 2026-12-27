@@ -542,6 +542,13 @@ tbody tr:last-child td { border-bottom: 0; }
 .kv.account-kv dt:last-of-type,
 .kv.account-kv dd:last-of-type { border-bottom: 0; }
 
+.board-cards { display: flex; }
+.board-table { display: none; }
+@media (min-width: 640px) {
+    .board-cards { display: none; }
+    .board-table { display: block; }
+}
+
 /* lists as clean cards */
 .list { display: flex; flex-direction: column; gap: 8px; }
 .item {

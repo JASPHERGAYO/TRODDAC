@@ -101,17 +101,22 @@ if (isset(ROLE_LABEL[$role])) {
     $params[] = $role;
 }
 $picSelect = schemaHas('users', 'profile_picture') ? 'u.profile_picture' : 'NULL AS profile_picture';
+$hasOpCol  = schemaHas('drivers', 'operator_id');
+$opSelect  = $hasOpCol ? 'd.operator_id, op.full_name AS operator_name' : 'NULL AS operator_id, NULL AS operator_name';
+$opJoin    = $hasOpCol ? ' LEFT JOIN users op ON op.id = d.operator_id' : '';
 $st = $pdo->prepare('SELECT u.id, u.username, u.full_name, u.first_name, u.last_name, u.middle_initial,
                             u.email, u.phone, u.role, u.is_active, u.last_login_at, ' . $picSelect . ',
                             d.license_number, d.license_expiry, DATEDIFF(d.license_expiry, CURDATE()) AS license_days_left,
-                            COALESCE(tu.body_number, tu.plate_number) AS unit_no
+                            COALESCE(tu.body_number, tu.plate_number) AS unit_no, ' . $opSelect . '
                        FROM users u
                        LEFT JOIN drivers d ON d.user_id = u.id
-                       LEFT JOIN tricycle_units tu ON tu.id = d.default_unit_id'
+                       LEFT JOIN tricycle_units tu ON tu.id = d.default_unit_id' . $opJoin
                     . ($where ? ' WHERE ' . implode(' AND ', $where) : '')
                     . ' ORDER BY FIELD(u.role, "officer","operator","driver","passenger"), u.full_name LIMIT 300');
 $st->execute($params);
 $users = $st->fetchAll();
+
+$operators = $pdo->query("SELECT id, full_name, username FROM users WHERE role = 'operator' AND is_active = 1 ORDER BY full_name")->fetchAll();
 
 $form   = $_SESSION['officer_form'] ?? null;      unset($_SESSION['officer_form']);
 $secret = $_SESSION['secret'] ?? null;            unset($_SESSION['secret']);
@@ -158,6 +163,7 @@ dashHeader('Users', 'officer_users.php');
                     'license_number' => (string)($u['license_number'] ?? ''),
                     'license_expiry' => (string)($u['license_expiry'] ?? ''),
                     'unit_no'        => (string)($u['unit_no'] ?? ''),
+                    'operator_id'    => (string)($u['operator_id'] ?? ''),
                 ];
                 $daysLeft = $u['license_days_left'] !== null ? (int)$u['license_days_left'] : null;
             ?>
@@ -186,6 +192,9 @@ dashHeader('Users', 'officer_users.php');
                             <dt>Unit no.</dt><dd class="mono"><?= e($u['unit_no']) ?></dd>
                         <?php elseif ($u['role'] === 'driver'): ?>
                             <dt>Unit no.</dt><dd><span class="pill pending">Unassigned</span></dd>
+                        <?php endif; ?>
+                        <?php if ($u['role'] === 'driver' && $hasOpCol): ?>
+                            <dt>Operator</dt><dd><?= !empty($u['operator_name']) ? e($u['operator_name']) : '<span class="muted">Unassigned</span>' ?></dd>
                         <?php endif; ?>
                         <dt>Last login</dt><dd><?= e($u['last_login_at'] ?? 'Never') ?></dd>
                         <dt>Status</dt><dd><span class="pill <?= $active ? e($u['role']) : 'off' ?>"><?= $active ? 'Active' : 'Disabled' ?></span></dd>
@@ -244,6 +253,17 @@ dashHeader('Users', 'officer_users.php');
                 <?= $err('phone') ?>
 
                 <div id="driverFields">
+                    <?php if ($hasOpCol): ?>
+                    <label for="c_operator">Operator</label>
+                    <select id="c_operator" name="operator_id">
+                        <option value="">&mdash; Select operator &mdash;</option>
+                        <?php foreach ($operators as $op): ?>
+                            <option value="<?= (int)$op['id'] ?>" <?= (string)($old['operator_id'] ?? '') === (string)$op['id'] ? 'selected' : '' ?>><?= e($op['full_name']) ?> (@<?= e($op['username']) ?>)</option>
+                        <?php endforeach; ?>
+                    </select>
+                    <?= $err('operator_id') ?>
+                    <?php endif; ?>
+
                     <label for="c_license">Driver's license no.</label>
                     <input type="text" id="c_license" name="license_number" value="<?= $val('license_number') ?>" placeholder="e.g. N01-23-456789" maxlength="30" autocomplete="off">
                     <?= $err('license_number') ?>
@@ -339,6 +359,17 @@ dashHeader('Users', 'officer_users.php');
                     <?= $eErr('phone') ?>
 
                     <div id="editDriverFields"<?= $eRole === 'driver' ? '' : ' hidden' ?>>
+                        <?php if ($hasOpCol): ?>
+                        <label for="e_operator">Operator</label>
+                        <select id="e_operator" name="operator_id">
+                            <option value="">&mdash; Unassigned &mdash;</option>
+                            <?php foreach ($operators as $op): ?>
+                                <option value="<?= (int)$op['id'] ?>" <?= (string)($eOld['operator_id'] ?? '') === (string)$op['id'] ? 'selected' : '' ?>><?= e($op['full_name']) ?> (@<?= e($op['username']) ?>)</option>
+                            <?php endforeach; ?>
+                        </select>
+                        <?= $eErr('operator_id') ?>
+                        <?php endif; ?>
+
                         <label for="e_license">Driver's license no.</label>
                         <input type="text" id="e_license" name="license_number" value="<?= $eVal('license_number') ?>" placeholder="e.g. N01-23-456789" maxlength="30" autocomplete="off">
                         <?= $eErr('license_number') ?>

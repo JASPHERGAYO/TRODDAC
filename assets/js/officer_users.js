@@ -20,11 +20,13 @@
     const driverFields = $('driverFields');
     const license = $('c_license');
     const unit = $('c_unit');
+    const operatorSel = $('c_operator');
     function syncRole() {
         const isDriver = role.value === 'driver';
         driverFields.hidden = !isDriver;
         license.required = isDriver;
         unit.required = isDriver;
+        if (operatorSel) operatorSel.required = isDriver && operatorSel.options.length > 1;
     }
     if (role) { role.addEventListener('change', syncRole); syncRole(); }
 
@@ -88,6 +90,7 @@
                 if (editLicense) editLicense.value = u.license_number || '';
                 if ($('e_expiry')) $('e_expiry').value = u.license_expiry || '';
                 if ($('e_unit')) $('e_unit').value = u.unit_no || '';
+                if ($('e_operator')) $('e_operator').value = u.operator_id || '';
 
                 editModal.querySelectorAll('.field-error, .alert').forEach((el) => el.remove());
                 editModal.querySelectorAll('[aria-invalid]').forEach((el) => el.removeAttribute('aria-invalid'));

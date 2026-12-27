@@ -55,6 +55,7 @@ final class Accounts
             'license_number' => strtoupper(self::clean($in['license_number'] ?? '')),
             'license_expiry' => self::clean($in['license_expiry'] ?? ''),
             'unit_no'        => strtoupper(self::clean($in['unit_no'] ?? '')),
+            'operator_id'    => max(0, (int)($in['operator_id'] ?? 0)),
         ];
     }
 
@@ -166,6 +167,10 @@ final class Accounts
         }
         $v = self::normalize($in);
         $errors = self::validate($v, $role, $password);
+        $hasOpCol = function_exists('schemaHas') && schemaHas('drivers', 'operator_id');
+        if ($role === 'driver' && $hasOpCol && $v['operator_id'] > 0 && !self::isValidOperator($pdo, $v['operator_id'])) {
+            $errors['operator_id'] = 'Choose a valid active operator.';
+        }
         if ($errors) {
             return ['ok' => false, 'errors' => $errors, 'message' => null];
         }
@@ -195,8 +200,13 @@ final class Accounts
                     $pdo->prepare('INSERT INTO tricycle_units (plate_number, body_number) VALUES (NULL, ?)')->execute([$v['unit_no']]);
                     $unitId = (int)$pdo->lastInsertId();
                 }
-                $pdo->prepare('INSERT INTO drivers (user_id, license_number, license_expiry, default_unit_id) VALUES (?,?,?,?)')
-                    ->execute([$userId, $v['license_number'], $v['license_expiry'] !== '' ? $v['license_expiry'] : null, (int)$unitId]);
+                if ($hasOpCol) {
+                    $pdo->prepare('INSERT INTO drivers (user_id, operator_id, license_number, license_expiry, default_unit_id) VALUES (?,?,?,?,?)')
+                        ->execute([$userId, $v['operator_id'] > 0 ? $v['operator_id'] : null, $v['license_number'], $v['license_expiry'] !== '' ? $v['license_expiry'] : null, (int)$unitId]);
+                } else {
+                    $pdo->prepare('INSERT INTO drivers (user_id, license_number, license_expiry, default_unit_id) VALUES (?,?,?,?)')
+                        ->execute([$userId, $v['license_number'], $v['license_expiry'] !== '' ? $v['license_expiry'] : null, (int)$unitId]);
+                }
             }
             $pdo->commit();
             return ['ok' => true, 'errors' => [], 'message' => null, 'id' => $userId, 'username' => $v['username'], 'full_name' => $fullName];
@@ -302,6 +312,10 @@ final class Accounts
             if (($target['driver_status'] ?? '') === 'on_trip' && $curUnit !== $v['unit_no']) {
                 $errors['unit_no'] = 'Cannot change tricycle unit while this driver is currently on a trip.';
             }
+            $hasOpCol = function_exists('schemaHas') && schemaHas('drivers', 'operator_id');
+            if ($hasOpCol && $v['operator_id'] > 0 && !self::isValidOperator($pdo, $v['operator_id'], false)) {
+                $errors['operator_id'] = 'Choose a valid operator.';
+            }
         }
         if ($errors) {
             return ['ok' => false, 'errors' => $errors, 'message' => null];
@@ -336,12 +350,24 @@ final class Accounts
                     }
                 }
                 $expiry = $v['license_expiry'] !== '' ? $v['license_expiry'] : null;
+                $hasOpCol = function_exists('schemaHas') && schemaHas('drivers', 'operator_id');
+                $opId = $v['operator_id'] > 0 ? $v['operator_id'] : null;
                 if (!empty($target['driver_id'])) {
-                    $pdo->prepare('UPDATE drivers SET license_number = ?, license_expiry = ?, default_unit_id = ? WHERE user_id = ?')
-                        ->execute([$v['license_number'], $expiry, $unitId, $userId]);
+                    if ($hasOpCol) {
+                        $pdo->prepare('UPDATE drivers SET operator_id = ?, license_number = ?, license_expiry = ?, default_unit_id = ? WHERE user_id = ?')
+                            ->execute([$opId, $v['license_number'], $expiry, $unitId, $userId]);
+                    } else {
+                        $pdo->prepare('UPDATE drivers SET license_number = ?, license_expiry = ?, default_unit_id = ? WHERE user_id = ?')
+                            ->execute([$v['license_number'], $expiry, $unitId, $userId]);
+                    }
                 } else {
-                    $pdo->prepare('INSERT INTO drivers (user_id, license_number, license_expiry, default_unit_id) VALUES (?,?,?,?)')
-                        ->execute([$userId, $v['license_number'], $expiry, $unitId]);
+                    if ($hasOpCol) {
+                        $pdo->prepare('INSERT INTO drivers (user_id, operator_id, license_number, license_expiry, default_unit_id) VALUES (?,?,?,?,?)')
+                            ->execute([$userId, $opId, $v['license_number'], $expiry, $unitId]);
+                    } else {
+                        $pdo->prepare('INSERT INTO drivers (user_id, license_number, license_expiry, default_unit_id) VALUES (?,?,?,?)')
+                            ->execute([$userId, $v['license_number'], $expiry, $unitId]);
+                    }
                 }
             }
             $pdo->commit();
@@ -354,6 +380,14 @@ final class Accounts
         } finally {
             $pdo->query("SELECT RELEASE_LOCK('troddac_account_create')")->fetchColumn();
         }
+    }
+
+    private static function isValidOperator(PDO $pdo, int $operatorId, bool $activeOnly = true): bool
+    {
+        $sql = "SELECT 1 FROM users WHERE id = ? AND role = 'operator'" . ($activeOnly ? ' AND is_active = 1' : '') . ' LIMIT 1';
+        $st = $pdo->prepare($sql);
+        $st->execute([$operatorId]);
+        return (bool)$st->fetchColumn();
     }
 
     private static function fromDatabaseError(PDOException $e): array

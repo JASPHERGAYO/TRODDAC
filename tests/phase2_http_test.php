@@ -208,33 +208,38 @@ echo PHP_EOL . "== Account page ==" . PHP_EOL;
 $me = new Http($base); $me->login($tmp, $m[1] ?? '');
 $passAcc = $me->request('GET', 'account.php')['body'];
 $drvAcc  = $clients['driver']->request('GET', 'account.php')['body'];
-check(!str_contains($passAcc, 'Change password') && !str_contains($drvAcc, 'Change password'), 'passenger and driver account pages hide Change password');
+$oprAcc  = $clients['operator']->request('GET', 'account.php')['body'];
 check(
-    !str_contains($passAcc, 'name="first_name"') && !str_contains($passAcc, 'name="middle_initial"') && !str_contains($passAcc, 'name="last_name"')
-    && !str_contains($drvAcc, 'name="first_name"') && !str_contains($drvAcc, 'name="middle_initial"') && !str_contains($drvAcc, 'name="last_name"'),
-    'passenger and driver account pages hide First name, M.I. and Last name'
+    !str_contains($passAcc, 'Change password') && !str_contains($drvAcc, 'Change password') && !str_contains($oprAcc, 'Change password'),
+    'passenger, driver and operator account pages hide Change password'
 );
 check(
-    str_contains($passAcc, '<h3>Account details</h3>') && str_contains($drvAcc, '<h3>Account details</h3>')
+    !str_contains($passAcc, 'name="first_name"') && !str_contains($passAcc, 'name="middle_initial"') && !str_contains($passAcc, 'name="last_name"')
+    && !str_contains($drvAcc, 'name="first_name"') && !str_contains($drvAcc, 'name="middle_initial"') && !str_contains($drvAcc, 'name="last_name"')
+    && !str_contains($oprAcc, 'name="first_name"') && !str_contains($oprAcc, 'name="middle_initial"') && !str_contains($oprAcc, 'name="last_name"'),
+    'passenger, driver and operator account pages hide First name, M.I. and Last name'
+);
+check(
+    str_contains($passAcc, '<h3>Account details</h3>') && str_contains($drvAcc, '<h3>Account details</h3>') && str_contains($oprAcc, '<h3>Account details</h3>')
     && str_contains($drvAcc, 'License no.'),
-    'passenger and driver account pages show read-only Account details'
+    'passenger, driver and operator account pages show read-only Account details'
 );
 $me->post('account.php', ['action' => 'password', 'current_password' => $m[1] ?? '', 'new_password' => 'NewSecret99', 'confirm_password' => 'NewSecret99']);
 check((new Http($base))->login($tmp, 'NewSecret99')['status'] === 200, 'passenger password change via account.php is blocked');
 
-$opName = 'tmp_op' . bin2hex(random_bytes(2));
-$off->post('officer_users.php', ['action' => 'create', 'role' => 'operator', 'first_name' => 'Tmp', 'last_name' => 'Operator', 'middle_initial' => '', 'username' => $opName, 'email' => "$opName@example.test", 'phone' => '']);
-preg_match('/id="secret-pw">(Tr[0-9a-f]{8}9)</', $off->request('GET', 'officer_users.php')['body'], $mOp);
-$opMe = new Http($base); $opMe->login($opName, $mOp[1] ?? '');
-$opMe->post('account.php', ['action' => 'password', 'current_password' => 'not-it', 'new_password' => 'NewSecret99', 'confirm_password' => 'NewSecret99']);
-check((new Http($base))->login($opName, 'NewSecret99')['status'] === 200, 'password change needs the right current password');
-$opMe->post('account.php', ['action' => 'password', 'current_password' => $mOp[1] ?? '', 'new_password' => 'NewSecret99', 'confirm_password' => 'NewSecret99']);
-check((new Http($base))->login($opName, 'NewSecret99')['status'] === 302, 'an operator/officer can change their own password');
+$offName = 'tmp_off' . bin2hex(random_bytes(2));
+$off->post('officer_users.php', ['action' => 'create', 'role' => 'officer', 'first_name' => 'Tmp', 'last_name' => 'Officer', 'middle_initial' => '', 'username' => $offName, 'email' => "$offName@example.test", 'phone' => '']);
+preg_match('/id="secret-pw">(Tr[0-9a-f]{8}9)</', $off->request('GET', 'officer_users.php')['body'], $mOff);
+$offMe = new Http($base); $offMe->login($offName, $mOff[1] ?? '');
+$offMe->post('account.php', ['action' => 'password', 'current_password' => 'not-it', 'new_password' => 'NewSecret99', 'confirm_password' => 'NewSecret99']);
+check((new Http($base))->login($offName, 'NewSecret99')['status'] === 200, 'password change needs the right current password');
+$offMe->post('account.php', ['action' => 'password', 'current_password' => $mOff[1] ?? '', 'new_password' => 'NewSecret99', 'confirm_password' => 'NewSecret99']);
+check((new Http($base))->login($offName, 'NewSecret99')['status'] === 302, 'an officer can change their own password');
 
-$opAcc = $opMe->request('GET', 'account.php')['body'];
-check(str_contains($opAcc, 'name="first_name"') && str_contains($opAcc, 'name="middle_initial"') && str_contains($opAcc, 'name="last_name"'), 'operator account page still shows name fields');
-$opMe->post('account.php', ['action' => 'profile', 'first_name' => 'Renamed', 'last_name' => 'Person', 'middle_initial' => '', 'phone' => '0917 123 4567']);
-check(dbVal($pdo, 'SELECT full_name FROM users WHERE username = ?', [$opName]) === 'Renamed Person', 'an operator can update their profile name');
+$offAcc = $offMe->request('GET', 'account.php')['body'];
+check(str_contains($offAcc, 'name="first_name"') && str_contains($offAcc, 'name="middle_initial"') && str_contains($offAcc, 'name="last_name"'), 'officer account page still shows name fields');
+$offMe->post('account.php', ['action' => 'profile', 'first_name' => 'Renamed', 'last_name' => 'Person', 'middle_initial' => '', 'phone' => '0917 123 4567']);
+check(dbVal($pdo, 'SELECT full_name FROM users WHERE username = ?', [$offName]) === 'Renamed Person', 'an officer can update their profile name');
 
 $beforePassName = dbVal($pdo, 'SELECT full_name FROM users WHERE username = ?', [$tmp]);
 $me->post('account.php', ['action' => 'profile', 'first_name' => 'Forged', 'last_name' => 'Name', 'middle_initial' => 'X', 'phone' => '0917 222 3333']);

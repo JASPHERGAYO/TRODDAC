@@ -3,7 +3,7 @@ require __DIR__ . '/config/auth.php';
 require __DIR__ . '/config/layout.php';
 require __DIR__ . '/lib/Accounts.php';
 $user = requireLogin();
-$isSelfServiceRestricted = in_array($user['role'], ['passenger', 'driver'], true);
+$isSelfServiceRestricted = in_array($user['role'], ['passenger', 'driver', 'operator'], true);
 $canChangePassword = !$isSelfServiceRestricted;
 $canEditName       = !$isSelfServiceRestricted;
 

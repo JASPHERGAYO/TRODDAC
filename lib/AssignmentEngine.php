@@ -44,6 +44,14 @@ final class AssignmentEngine
         }
     }
 
+    /** Returns current demand per active terminal: [terminal_id => ['waiting' => int, 'recent' => int, 'score' => int]]. */
+    public static function terminalDemand(PDO $pdo): array
+    {
+        $engine = new self($pdo, 'web');
+        $now = new DateTimeImmutable((string)$pdo->query('SELECT NOW()')->fetchColumn());
+        return $engine->terminalDemandMap($now);
+    }
+
     /** @param string|null $now 'Y-m-d H:i:s' to simulate a time; null uses the database clock. */
     public function run(?string $now = null, ?int $onlyRouteId = null): array
     {
@@ -131,7 +139,7 @@ final class AssignmentEngine
     {
         $hasMode = function_exists('schemaHas') && schemaHas('rotation_settings', 'dispatch_mode');
         $modeSql = $hasMode ? "COALESCE(s.dispatch_mode, 'fair_rotation')" : "'fair_rotation'";
-        $sql = "SELECT r.id, r.code,
+        $sql = "SELECT r.id, r.code, r.origin_terminal_id,
                        ot.name AS origin_name, ot.latitude AS origin_lat, ot.longitude AS origin_lng,
                        COALESCE(s.auto_assign_enabled, 1)            AS auto_on,
                        $modeSql                                      AS dispatch_mode,
@@ -143,8 +151,15 @@ final class AssignmentEngine
                   LEFT JOIN rotation_settings s ON s.route_id = r.id
                  WHERE r.is_active = 1" . ($onlyRouteId ? ' AND r.id = ?' : '') . ' ORDER BY r.id';
         $routeParams = $onlyRouteId ? [$onlyRouteId] : [];
+        $routes = $this->rows($sql, $routeParams);
+        if (!$routes) {
+            return;
+        }
 
-        foreach ($this->rows($sql, $routeParams) as $route) {
+        $demandMap = $this->terminalDemandMap($now);
+        $pendingSlots = [];
+
+        foreach ($routes as $route) {
             if ((int)$route['auto_on'] !== 1) {
                 continue;
             }
@@ -162,14 +177,87 @@ final class AssignmentEngine
                     $this->stats['slots']++;
                     $have = (int)$this->value("SELECT COUNT(*) FROM route_assignments WHERE route_id = ? AND start_datetime = ?
                                                 AND status IN ('scheduled','active','completed')", [$route['id'], $start->format('Y-m-d H:i:s')]);
-                    for ($need = (int)$sch['drivers_required'] - $have; $need > 0; $need--) {
-                        if (!$this->assignOne($route, $sch, $start, $end, $now)) {
-                            break;
-                        }
+                    $need = max(0, (int)$sch['drivers_required'] - $have);
+                    if ($need <= 0) {
+                        continue;
                     }
+                    $tid = (int)$route['origin_terminal_id'];
+                    $d = $demandMap[$tid] ?? ['waiting' => 0, 'recent' => 0, 'score' => 0];
+                    $route['_demand'] = $d;
+                    $route['_shortage'] = $need;
+                    $pendingSlots[] = [
+                        'route'    => $route,
+                        'sch'      => $sch,
+                        'start'    => $start,
+                        'end'      => $end,
+                        'need'     => $need,
+                        'priority' => ($d['score'] * 10) + ($need * 5),
+                    ];
                 }
             }
         }
+
+        // Prioritize high-demand (mataong lugar) and high-shortage terminals first.
+        usort($pendingSlots, static function (array $a, array $b): int {
+            $cmp = $b['priority'] <=> $a['priority'];
+            if ($cmp !== 0) {
+                return $cmp;
+            }
+            $cmp = $a['start'] <=> $b['start'];
+            return $cmp !== 0 ? $cmp : ((int)$a['route']['id'] <=> (int)$b['route']['id']);
+        });
+
+        foreach ($pendingSlots as $item) {
+            $have = (int)$this->value("SELECT COUNT(*) FROM route_assignments WHERE route_id = ? AND start_datetime = ?
+                                        AND status IN ('scheduled','active','completed')", [$item['route']['id'], $item['start']->format('Y-m-d H:i:s')]);
+            for ($need = (int)$item['sch']['drivers_required'] - $have; $need > 0; $need--) {
+                $item['route']['_shortage'] = $need;
+                if (!$this->assignOne($item['route'], $item['sch'], $item['start'], $item['end'], $now)) {
+                    break;
+                }
+            }
+        }
+    }
+
+    /** Maps terminal_id => ['waiting' => int, 'recent' => int, 'score' => int] from open/recent bookings. */
+    private function terminalDemandMap(DateTimeImmutable $now): array
+    {
+        $terminals = $this->rows('SELECT id, latitude, longitude FROM terminals WHERE is_active = 1');
+        if (!$terminals) {
+            return [];
+        }
+        $map = [];
+        foreach ($terminals as $t) {
+            $map[(int)$t['id']] = ['waiting' => 0, 'recent' => 0, 'score' => 0];
+        }
+        $since = $now->modify('-30 minutes')->format('Y-m-d H:i:s');
+        $bookings = $this->rows(
+            "SELECT status, pickup_latitude, pickup_longitude
+               FROM bookings
+              WHERE status = 'available' OR requested_at >= ?",
+            [$since]
+        );
+        foreach ($bookings as $b) {
+            $bestId = null;
+            $bestKm = 2.0; // only attribute bookings within 2 km of a terminal
+            foreach ($terminals as $t) {
+                $km = $this->distKm((float)$b['pickup_latitude'], (float)$b['pickup_longitude'], (float)$t['latitude'], (float)$t['longitude']);
+                if ($km < $bestKm) {
+                    $bestKm = $km;
+                    $bestId = (int)$t['id'];
+                }
+            }
+            if ($bestId === null) {
+                continue;
+            }
+            if ($b['status'] === 'available') {
+                $map[$bestId]['waiting']++;
+                $map[$bestId]['score'] += 3;
+            }
+            $map[$bestId]['recent']++;
+            $map[$bestId]['score'] += 1;
+        }
+        return $map;
     }
 
     /** Gives one more driver to the slot. Returns false when nobody can take it. */
@@ -304,6 +392,14 @@ final class AssignmentEngine
             $parts[] = number_format($km, 1) . ' km from ' . ($route['origin_name'] ?? 'origin');
         } else {
             $parts[] = 'no GPS';
+        }
+        $demand = $route['_demand'] ?? null;
+        if (is_array($demand) && ($demand['waiting'] ?? 0) > 0) {
+            $parts[] = $demand['waiting'] . ' waiting at terminal';
+        }
+        $shortage = (int)($route['_shortage'] ?? 0);
+        if ($shortage > 0) {
+            $parts[] = 'shortage ' . $shortage;
         }
         $parts[] = ($c['driver_status'] ?? 'offline');
         $done = $todayCounts[(int)$c['driver_id']] ?? 0;
